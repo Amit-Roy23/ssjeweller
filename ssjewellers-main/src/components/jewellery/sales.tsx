@@ -35,7 +35,7 @@ import {
   useAuthMe,
 } from '@/lib/hooks/use-erp-queries'
 import { toast } from 'sonner'
-import { calculateFineLine, defaultTouchPercent, percentToBps } from '@/lib/fine-gold'
+import { calculateFineLine, defaultTouchPercent, percentToBps, goldPaymentValue, formatGrams } from '@/lib/fine-gold'
 
 const PAGE_SIZE = 8
 
@@ -154,6 +154,7 @@ export function SalesView() {
     paymentMode: s.paymentMode,
     status: s.status,
     oldGoldAdjustment: Number(s.oldGoldAdjustmentPaise || 0) / 100,
+    goldReceived: (s.payments || []).reduce((sum: number, p: any) => sum + (p.status !== 'CANCELLED' && p.goldFineWeightMg ? Number(p.goldFineWeightMg) / 1000 : 0), 0),
     branch: s.branch || 'Main Branch',
     billedBy: s.billedBy?.name || 'Admin',
     createdAt: s.createdAt,
@@ -170,7 +171,11 @@ export function SalesView() {
       customerName: s.customerName,
       amount: Number(p.amountPaise || 0) / 100,
       paymentMode: p.paymentMode,
-      date: p.paymentDate || p.createdAt,
+      goldWeight: p.goldWeightMg != null ? Number(p.goldWeightMg) / 1000 : undefined,
+      goldTouch: p.goldTouchBps != null ? Number(p.goldTouchBps) / 100 : undefined,
+      goldFine: p.goldFineWeightMg != null ? Number(p.goldFineWeightMg) / 1000 : undefined,
+      reference: p.transactionId || undefined,
+      date: p.paymentDate || p.date || p.createdAt,
       receivedBy: p.receivedByName || 'Admin',
     }))
   )
@@ -206,6 +211,8 @@ export function SalesView() {
         customerGstin: data.customerGstin || null,
         paymentMode: data.paymentMode || 'CASH',
         paidAmountPaise: Math.round((data.paidAmount || 0) * 100),
+        goldPayment: data.goldPayment || null,
+        paymentRef: data.paymentRef || null,
         oldGoldAdjustmentPaise: Math.round((data.oldGoldAdjustment || 0) * 100),
         branch: data.branch || 'Main Branch',
         items: data.items.map((it: any) => ({
@@ -238,7 +245,7 @@ export function SalesView() {
     }
   }
 
-  const handleRecordPayment = async (amount: number, mode: PaymentMode, ref: string) => {
+  const handleRecordPayment = async (amount: number, mode: PaymentMode, ref: string, gold: GoldPaymentPayload | null) => {
     if (!paySale) return
     try {
       await recordPaymentMutation.mutateAsync({
@@ -246,8 +253,9 @@ export function SalesView() {
         data: {
           amountPaise: Math.round(amount * 100),
           paymentMode: mode,
-          reference: ref || null,
-          notes: `Payment for bill ${paySale.invoiceNo}`,
+          gold,
+          transactionId: ref || null,
+          remarks: `Payment for bill ${paySale.invoiceNo}`,
         },
       })
       toast.success('Payment recorded successfully')
@@ -314,14 +322,13 @@ export function SalesView() {
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="font-semibold text-sm">{s.invoiceNo}</p>
                           <StatusBadge status={s.status} />
-                          <Badge variant="outline" className="text-[10px]">{s.paymentMode}</Badge>
+                          <Badge variant="outline" className="text-[10px]">{paymentModeLabel(s.paymentMode)}</Badge>
                         </div>
                         <p className="text-sm mt-0.5 truncate">{s.customerName}</p>
                         <p className="text-[11px] text-muted-foreground">{s.customerPhone} · {formatDateTime(s.createdAt)} · {s.items.length} item(s)</p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="text-base md:text-lg font-bold">{formatCurrency(s.grandTotal, currency)}</p>
-                        {s.dueAmount > 0 && <p className="text-[10px] text-rose-600 dark:text-rose-400">Due: {formatCurrency(s.dueAmount, currency)}</p>}
+                        <SaleGmCash sale={s} currency={currency} />
                         <div className="flex justify-end gap-1 mt-1">
                           {s.dueAmount > 0 && s.status !== 'CANCELLED' && (
                             <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => setPaySaleId(s.id)}>Payment</Button>
@@ -359,7 +366,8 @@ export function SalesView() {
                     <th className="text-left font-medium px-3 py-2">Payment ID</th>
                     <th className="text-left font-medium px-3 py-2">Invoice</th>
                     <th className="text-left font-medium px-3 py-2">Customer</th>
-                    <th className="text-right font-medium px-3 py-2">Amount</th>
+                    <th className="text-right font-medium px-3 py-2">Gold (gm)</th>
+                    <th className="text-right font-medium px-3 py-2">Amount (₹)</th>
                     <th className="text-left font-medium px-3 py-2">Mode</th>
                     <th className="text-left font-medium px-3 py-2">Date</th>
                     <th className="text-left font-medium px-3 py-2">Received By</th>
@@ -367,14 +375,25 @@ export function SalesView() {
                 </thead>
                 <tbody>
                   {allPayments.length === 0 ? (
-                    <tr><td colSpan={7} className="text-center py-8 text-muted-foreground">No payments recorded</td></tr>
+                    <tr><td colSpan={8} className="text-center py-8 text-muted-foreground">No payments recorded</td></tr>
                   ) : allPayments.map((p) => (
                     <tr key={p.id} className="border-b border-border last:border-0">
                       <td className="px-3 py-2 font-medium">{p.paymentId}</td>
                       <td className="px-3 py-2 text-xs">{p.invoiceNo ?? '-'}</td>
                       <td className="px-3 py-2">{p.customerName}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {p.goldFine != null ? (
+                          <>
+                            <p className="font-semibold text-amber-600 dark:text-amber-400">{formatGrams(p.goldFine)}</p>
+                            <p className="text-[10px] text-muted-foreground">{formatGrams(p.goldWeight ?? 0)} × {p.goldTouch}%</p>
+                          </>
+                        ) : <span className="text-muted-foreground">—</span>}
+                      </td>
                       <td className="px-3 py-2 text-right tabular-nums font-semibold">{formatCurrency(p.amount, currency)}</td>
-                      <td className="px-3 py-2"><Badge variant="outline" className="text-[10px]">{p.paymentMode}</Badge></td>
+                      <td className="px-3 py-2">
+                        <Badge variant="outline" className="text-[10px]">{paymentModeLabel(p.paymentMode)}</Badge>
+                        {p.reference && <p className="text-[10px] text-muted-foreground mt-0.5">{p.reference}</p>}
+                      </td>
                       <td className="px-3 py-2 text-xs text-muted-foreground">{formatDate(p.date)}</td>
                       <td className="px-3 py-2 text-xs">{p.receivedBy}</td>
                     </tr>
@@ -406,6 +425,7 @@ export function SalesView() {
           sale={paySale}
           onClose={() => setPaySaleId(null)}
           currency={currency}
+          defaultGoldRate={defaultGoldRate}
           isSaving={recordPaymentMutation.isPending}
           onSave={handleRecordPayment}
         />
@@ -493,6 +513,8 @@ function NewBillDialog({ open, onOpenChange, customers, customersLoading, custom
   const [amountPaid, setAmountPaid] = React.useState(0)
   const [status, setStatus] = React.useState<Sale['status']>('PAID')
 
+  const [goldPay, setGoldPay] = React.useState<GoldPayState>(emptyGoldPay(defaultGoldRate))
+  const [paymentRef, setPaymentRef] = React.useState('')
   const [addingCustomer, setAddingCustomer] = React.useState(false)
   const createCustomer = useCreateCustomer()
 
@@ -507,6 +529,8 @@ function NewBillDialog({ open, onOpenChange, customers, customersLoading, custom
       setPaymentMode('CASH')
       setAmountPaid(0)
       setStatus('PAID')
+      setGoldPay(emptyGoldPay(defaultGoldRate))
+      setPaymentRef('')
       setAddingCustomer(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -600,10 +624,14 @@ function NewBillDialog({ open, onOpenChange, customers, customersLoading, custom
     }
   }, [items, lines, oldGoldAdj])
 
+  const goldCalc = paymentMode === 'GOLD' ? calcGoldPay(goldPay) : null
+  const goldTooMuch = !!goldCalc && goldCalc.value > totals.grandTotal
+  const goldMissing = paymentMode === 'GOLD' && !(goldCalc && goldCalc.value > 0)
+
   const itemError = items.find((it) =>
     !(it.netWeight > 0) || !((it.touch ?? 0) > 0 && (it.touch ?? 0) <= 100) || (it.wastage ?? 0) < 0 || (it.wastage ?? 0) > 50,
   )
-  const valid = items.length > 0 && !!customerId && goldRate > 0 && !itemError
+  const valid = items.length > 0 && !!customerId && goldRate > 0 && !itemError && !goldTooMuch && !goldMissing
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
@@ -719,15 +747,23 @@ function NewBillDialog({ open, onOpenChange, customers, customersLoading, custom
                 <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{PAYMENT_OPTIONS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5"><Label>Status</Label>
-              <Select value={status} onValueChange={(v) => setStatus(v as Sale['status'])}>
-                <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="PAID">Paid</SelectItem><SelectItem value="PARTIAL">Partial</SelectItem><SelectItem value="DUE">Due</SelectItem></SelectContent>
-              </Select>
-            </div>
-            {status !== 'PAID' && (
+            {paymentMode !== 'GOLD' && (
+              <div className="space-y-1.5"><Label>Status</Label>
+                <Select value={status} onValueChange={(v) => setStatus(v as Sale['status'])}>
+                  <SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="PAID">Paid</SelectItem><SelectItem value="PARTIAL">Partial</SelectItem><SelectItem value="DUE">Due</SelectItem></SelectContent>
+                </Select>
+              </div>
+            )}
+            {paymentMode !== 'GOLD' && status !== 'PAID' && (
               <div className="space-y-1.5"><Label>Amount Paid (₹)</Label><NumInput value={amountPaid} onValueChange={setAmountPaid} step="0.01" min="0" /></div>
             )}
+            {needsReference(paymentMode) && (
+              <div className="space-y-1.5"><Label>{paymentMode === 'RTGS' ? 'UTR No.' : 'Reference'}</Label><Input value={paymentRef} onChange={(e) => setPaymentRef(e.target.value)} placeholder={paymentMode === 'RTGS' ? 'RTGS / NEFT UTR number' : 'Transaction ID'} /></div>
+            )}
           </div>
+          {paymentMode === 'GOLD' && (
+            <GoldPaymentFields value={goldPay} onChange={setGoldPay} currency={currency} dueAmount={totals.grandTotal} />
+          )}
 
           <div className="bg-muted/40 rounded-lg p-3 space-y-2 text-sm">
             <Row label="Total Net Weight" value={fmtG(totals.totalNet)} />
@@ -759,7 +795,9 @@ function NewBillDialog({ open, onOpenChange, customers, customersLoading, custom
             items: items.map((it) => ({ ...it, rate: goldRate, quantity: 1 })),
             subtotal: totals.subtotal,
             grandTotal: totals.grandTotal,
-            paidAmount: status === 'PAID' ? totals.grandTotal : amountPaid,
+            paidAmount: paymentMode === 'GOLD' ? (goldCalc?.value ?? 0) : status === 'PAID' ? totals.grandTotal : amountPaid,
+            goldPayment: paymentMode === 'GOLD' ? toGoldPayload(goldPay) : null,
+            paymentRef: needsReference(paymentMode) ? paymentRef : null,
             paymentMode,
             oldGoldAdjustment: oldGoldAdj,
           })} disabled={!valid || isSaving}>
@@ -873,7 +911,8 @@ function ViewBillDialog({ sale, onClose, currency }: {
                   </span>
                 </div>
                 {sale.dueAmount > 0 && <div className="flex items-center justify-between text-rose-600 dark:text-rose-400"><span>Due</span><span className="font-medium">{formatCurrency(sale.dueAmount, currency)}</span></div>}
-                <Row label="Payment Mode" value={sale.paymentMode} />
+                <Row label="Payment Mode" value={paymentModeLabel(sale.paymentMode)} />
+                {(sale.goldReceived ?? 0) > 0 && <Row label="Gold Received (fine)" value={formatGrams(sale.goldReceived ?? 0)} />}
               </div>
             </div>
             <DialogFooter>
@@ -887,16 +926,23 @@ function ViewBillDialog({ sale, onClose, currency }: {
   )
 }
 
-function PaymentDialog({ sale, onClose, currency, isSaving, onSave }: {
+function PaymentDialog({ sale, onClose, currency, defaultGoldRate, isSaving, onSave }: {
   sale: Sale
   onClose: () => void
   currency: string
+  defaultGoldRate: number
   isSaving: boolean
-  onSave: (amount: number, mode: PaymentMode, ref: string) => void
+  onSave: (amount: number, mode: PaymentMode, ref: string, gold: GoldPaymentPayload | null) => void
 }) {
   const [amount, setAmount] = React.useState(sale.dueAmount)
   const [mode, setMode] = React.useState<PaymentMode>('CASH')
   const [ref, setRef] = React.useState('')
+  const [goldPay, setGoldPay] = React.useState<GoldPayState>(emptyGoldPay(defaultGoldRate))
+
+  const goldCalc = mode === 'GOLD' ? calcGoldPay(goldPay) : null
+  const payAmount = goldCalc ? goldCalc.value : amount
+  const overDue = payAmount > sale.dueAmount + 0.001
+  const valid = payAmount > 0 && !overDue
 
   return (
     <Dialog open onOpenChange={(o) => !isSaving && !o && onClose()}>
@@ -906,23 +952,100 @@ function PaymentDialog({ sale, onClose, currency, isSaving, onSave }: {
           <DialogDescription>Due: {formatCurrency(sale.dueAmount, currency)}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
-          <div className="space-y-1.5"><Label>Amount (₹)</Label><Input type="number" value={amount} onChange={(e) => setAmount(parseFloat(e.target.value) || 0)} /></div>
           <div className="space-y-1.5"><Label>Payment Mode</Label>
             <Select value={mode} onValueChange={(v) => setMode(v as PaymentMode)}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>{PAYMENT_OPTIONS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
             </Select>
           </div>
-          {mode !== 'CASH' && <div className="space-y-1.5"><Label>Reference</Label><Input value={ref} onChange={(e) => setRef(e.target.value)} placeholder="Transaction ID" /></div>}
+          {mode === 'GOLD' ? (
+            <GoldPaymentFields value={goldPay} onChange={setGoldPay} currency={currency} dueAmount={sale.dueAmount} />
+          ) : (
+            <div className="space-y-1.5"><Label>Amount (₹)</Label><NumInput value={amount} onValueChange={setAmount} step="0.01" min="0" /></div>
+          )}
+          {needsReference(mode) && <div className="space-y-1.5"><Label>{mode === 'RTGS' ? 'UTR No.' : 'Reference'}</Label><Input value={ref} onChange={(e) => setRef(e.target.value)} placeholder={mode === 'RTGS' ? 'RTGS / NEFT UTR number' : 'Transaction ID'} /></div>}
+          {mode !== 'GOLD' && overDue && <p className="text-xs text-rose-500">Amount is more than the due {formatCurrency(sale.dueAmount, currency)}.</p>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={isSaving}>Cancel</Button>
-          <Button onClick={() => amount > 0 && onSave(amount, mode, ref)} disabled={amount <= 0 || isSaving}>
+          <Button onClick={() => valid && onSave(payAmount, mode, ref, mode === 'GOLD' ? toGoldPayload(goldPay) : null)} disabled={!valid || isSaving}>
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
             Record Payment
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Payment helpers: RTGS reference, gold (gm) payments, gm + ₹ column
+// ---------------------------------------------------------------------------
+
+const PAYMENT_LABELS: Record<string, string> = Object.fromEntries(PAYMENT_OPTIONS.map((o) => [o.value, o.label]))
+function paymentModeLabel(mode: string) {
+  return PAYMENT_LABELS[mode] ?? mode
+}
+function needsReference(mode: PaymentMode) {
+  return mode !== 'CASH' && mode !== 'GOLD' && mode !== 'CREDIT'
+}
+
+interface GoldPayState { weight: number; touch: number; rate: number }
+interface GoldPaymentPayload { weightMg: number; touchBps: number; ratePaisePerGram: number }
+
+function emptyGoldPay(rate: number): GoldPayState {
+  return { weight: 0, touch: 91.6, rate }
+}
+function toGoldPayload(g: GoldPayState): GoldPaymentPayload {
+  return { weightMg: Math.round(g.weight * 1000), touchBps: percentToBps(g.touch), ratePaisePerGram: Math.round(g.rate * 100) }
+}
+/** Same integer math as the server: fine = weight × touch, value = fine × rate. */
+function calcGoldPay(g: GoldPayState) {
+  const p = toGoldPayload(g)
+  if (p.weightMg <= 0 || p.touchBps <= 0 || p.touchBps > 10000 || p.ratePaisePerGram <= 0) return { fine: 0, value: 0 }
+  const r = goldPaymentValue(BigInt(p.weightMg), p.touchBps, BigInt(p.ratePaisePerGram))
+  return { fine: Number(r.fineMg) / 1000, value: Number(r.valuePaise) / 100 }
+}
+
+function GoldPaymentFields({ value, onChange, currency, dueAmount }: {
+  value: GoldPayState
+  onChange: (v: GoldPayState) => void
+  currency: string
+  dueAmount: number
+}) {
+  const calc = calcGoldPay(value)
+  const balance = dueAmount - calc.value
+  return (
+    <div className="border border-amber-500/30 bg-amber-500/5 rounded-lg p-3 space-y-2">
+      <p className="text-xs font-medium text-amber-700 dark:text-amber-400">Gold received from customer</p>
+      <div className="grid grid-cols-3 gap-2">
+        <Field label="Weight (g)"><NumInput value={value.weight} onValueChange={(v) => onChange({ ...value, weight: v })} step="0.001" min="0" className="h-8 px-2 tabular-nums" /></Field>
+        <Field label="Touch %"><NumInput value={value.touch} onValueChange={(v) => onChange({ ...value, touch: v })} step="0.01" min="0" max="100" className="h-8 px-2 tabular-nums" /></Field>
+        <Field label="Rate 24K (₹/g)"><NumInput value={value.rate} onValueChange={(v) => onChange({ ...value, rate: v })} step="0.01" min="0" className="h-8 px-2 tabular-nums" /></Field>
+      </div>
+      <p className="text-[11px] text-muted-foreground tabular-nums">
+        {fmtG(value.weight || 0)} × {fmtPct(value.touch || 0)} = <span className="font-medium text-foreground">{fmtG(calc.fine)} fine</span>
+        {' '}× {formatCurrency(value.rate || 0, currency)}/g = <span className="font-semibold text-foreground">{formatCurrency(calc.value, currency)}</span>
+      </p>
+      {calc.value > 0 && (balance >= -0.001 ? (
+        <p className="text-[11px] text-muted-foreground">Balance due after gold: <span className="font-medium text-foreground">{formatCurrency(Math.max(0, balance), currency)}</span></p>
+      ) : (
+        <p className="text-[11px] text-rose-500">Gold value is more than the due {formatCurrency(dueAmount, currency)} — reduce the weight.</p>
+      ))}
+    </div>
+  )
+}
+
+/** Bill amount column: fine gold (gm) and cash (₹) together. */
+function SaleGmCash({ sale, currency }: { sale: Sale; currency: string }) {
+  const fine = sale.items.reduce((sum, it) => sum + (it.fineWeight ?? 0) * it.quantity, 0)
+  const net = sale.items.reduce((sum, it) => sum + (it.netWeight || it.grossWeight || 0) * it.quantity, 0)
+  return (
+    <div className="tabular-nums">
+      <p className="text-sm font-semibold text-amber-600 dark:text-amber-400">{fine > 0 ? `${formatGrams(fine)} fine` : formatGrams(net)}</p>
+      <p className="text-base md:text-lg font-bold leading-tight">{formatCurrency(sale.grandTotal, currency)}</p>
+      {(sale.goldReceived ?? 0) > 0 && <p className="text-[10px] text-muted-foreground">Gold recd: {formatGrams(sale.goldReceived ?? 0)}</p>}
+      {sale.dueAmount > 0 && <p className="text-[10px] text-rose-600 dark:text-rose-400">Due: {formatCurrency(sale.dueAmount, currency)}</p>}
+    </div>
   )
 }

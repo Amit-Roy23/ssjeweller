@@ -12,7 +12,8 @@ const purchaseItemSchema = z.object({
   purity: z.string().min(1, 'Purity is required'),
   grossWeightMg: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
   netWeightMg: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
-  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : 0n)),
+  touchBps: z.number().int().min(1).max(10000).optional().nullable(),
   makingChargesPaise: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : 0n)),
   taxPaise: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : 0n)),
 })

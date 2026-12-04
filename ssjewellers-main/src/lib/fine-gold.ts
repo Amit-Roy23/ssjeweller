@@ -84,3 +84,15 @@ export function calculateFineLine(input: FineLineInput) {
     totalPaise: taxable + gstAmountPaise,
   }
 }
+
+/** Gold received as payment: weight × touch = fine; value = fine × 24K rate. */
+export function goldPaymentValue(weightMg: bigint, touchBps: number, ratePaisePerGram: bigint) {
+  const fineMg = fineWeightMg(weightMg, touchBps, 0)
+  return { fineMg, valuePaise: fineMetalValuePaise(fineMg, ratePaisePerGram) }
+}
+
+/** "1,234.567 g" — weights always shown to the milligram. */
+export function formatGrams(grams: number, digits = 3): string {
+  const g = Number.isFinite(grams) ? grams : 0
+  return `${g.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })} g`
+}

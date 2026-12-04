@@ -262,6 +262,10 @@ export interface PurchaseItem {
   makingCharges: number
   tax: number
   total: number
+  /** Touch % (e.g. 99.5) — gram-only purchases */
+  touch?: number
+  /** Fine weight (g) = net × touch */
+  fineWeight?: number
 }
 
 export interface Purchase {
@@ -276,7 +280,7 @@ export interface Purchase {
   totalTax: number
   grandTotal: number
   paidAmount: number
-  paymentStatus: 'PAID' | 'PARTIAL' | 'DUE'
+  paymentStatus: 'PAID' | 'PARTIAL' | 'DUE' | 'CANCELLED'
   notes?: string
   performedBy: string
   createdAt: string
@@ -304,7 +308,7 @@ export interface Customer {
 }
 
 // ===== Sales =====
-export type PaymentMode = 'CASH' | 'CARD' | 'UPI' | 'BANK' | 'CHEQUE' | 'CREDIT'
+export type PaymentMode = 'CASH' | 'RTGS' | 'GOLD' | 'CARD' | 'UPI' | 'BANK' | 'CHEQUE' | 'CREDIT'
 
 export interface SaleItem {
   productId?: string
@@ -356,6 +360,8 @@ export interface Sale {
   paymentRef?: string
   status: 'PAID' | 'PARTIAL' | 'DUE' | 'CANCELLED'
   oldGoldAdjustment: number
+  /** Fine gold (g) received from the customer as payment */
+  goldReceived?: number
   branch: string
   billedBy: string
   createdAt: string
@@ -509,6 +515,8 @@ export const MATERIAL_OPTIONS: { value: MaterialType; label: string }[] = [
 
 export const PAYMENT_OPTIONS: { value: PaymentMode; label: string }[] = [
   { value: 'CASH', label: 'Cash' },
+  { value: 'RTGS', label: 'RTGS / NEFT' },
+  { value: 'GOLD', label: 'Gold (gm)' },
   { value: 'UPI', label: 'UPI' },
   { value: 'CARD', label: 'Card' },
   { value: 'BANK', label: 'Bank Transfer' },

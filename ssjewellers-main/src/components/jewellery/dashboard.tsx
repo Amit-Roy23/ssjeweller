@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { formatCurrency, formatCompact, formatDate, relativeTime, isOverdue, type ViewKey } from '@/lib/store'
 import { StatusBadge } from './status-badge'
+import { formatGrams } from '@/lib/fine-gold'
 import {
   useSales,
   usePurchases,
@@ -67,6 +68,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     stockId: g.stockId,
     grossWeight: Number(g.grossWeightMg || 0) / 1000,
     fineGoldWeight: Number(g.fineGoldWeightMg || 0) / 1000,
+    metal: g.metal || 'GOLD',
     purchaseValue: Number(g.purchaseValuePaise || 0) / 100,
     status: g.status,
   }))
@@ -76,6 +78,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     costPrice: Number(p.costPricePaise || 0) / 100,
     metal: p.metal || 'GOLD',
     stock: Number(p.stock || 0),
+    netWeight: Number(p.netWeightMg || p.grossWeightMg || 0) / 1000,
   }))
 
   const customers = customersData?.customers || []
@@ -154,13 +157,14 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     }).filter((p) => p.total > 0)
   }, [workOrders])
 
-  // === Metal mix ===
+  // === Metal mix — weight in grams: finished products (net wt × pcs) + available raw stock ===
   const metalMix = React.useMemo(() => {
     const map = new Map<string, number>()
-    products.forEach((p) => map.set(p.metal, (map.get(p.metal) ?? 0) + p.costPrice * p.stock))
+    products.forEach((p) => { if (p.stock > 0) map.set(p.metal, (map.get(p.metal) ?? 0) + p.netWeight * p.stock) })
+    goldStock.forEach((g) => { if (g.status === 'AVAILABLE') map.set(g.metal, (map.get(g.metal) ?? 0) + g.grossWeight) })
     const colors: Record<string, string> = { GOLD: 'var(--chart-1)', SILVER: 'var(--chart-2)', DIAMOND: 'var(--chart-3)', PLATINUM: 'var(--chart-4)', OTHER: 'var(--chart-5)' }
     return Array.from(map.entries()).map(([name, value]) => ({ name, value, color: colors[name] ?? 'var(--chart-5)' }))
-  }, [products])
+  }, [products, goldStock])
 
   const recentSales = sales.slice(0, 5)
   const recentWork = [...workOrders].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()).slice(0, 5)
@@ -279,7 +283,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Stock by Metal</CardTitle>
-              <CardDescription className="text-xs">Value distribution</CardDescription>
+              <CardDescription className="text-xs">Weight in grams · products + raw stock</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="h-[200px]">
@@ -288,7 +292,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                     <Pie data={metalMix} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={48} outerRadius={75} paddingAngle={2} stroke="var(--background)" strokeWidth={2}>
                       {metalMix.map((e, i) => <Cell key={i} fill={e.color} />)}
                     </Pie>
-                    <Tooltip contentStyle={{ background: 'var(--popover)', border: '1px solid var(--border)', borderRadius: '8px', fontSize: '12px', color: 'var(--popover-foreground)' }} formatter={(v: number, n) => [formatCurrency(v, currency), n]} />
+                    <Tooltip contentStyle={{ background: 'var(--popover)', border: '1px solid var(--border)', borderRadius: '8px', fontSize: '12px', color: 'var(--popover-foreground)' }} formatter={(v: number, n) => [formatGrams(v), n]} />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -299,7 +303,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
                       <span className="h-2.5 w-2.5 rounded-full" style={{ background: m.color }} />
                       <span className="font-medium">{m.name}</span>
                     </div>
-                    <span className="text-muted-foreground">{formatCompact(m.value, currency)}</span>
+                    <span className="text-muted-foreground tabular-nums">{formatGrams(m.value)}</span>
                   </div>
                 ))}
               </div>

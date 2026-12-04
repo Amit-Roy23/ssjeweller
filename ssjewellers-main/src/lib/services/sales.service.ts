@@ -7,6 +7,8 @@ import {
   StockItemType,
   RestockingStatus,
   RecordStatus,
+  MaterialType,
+  GoldStockStatus,
 } from '@prisma/client'
 import { db } from '@/lib/db'
 import {
@@ -39,6 +41,66 @@ export interface CreateSaleItemInput {
   wastageBps?: number | null
 }
 
+/** Customer pays (part of) a bill in gold: weight × touch = fine gm, valued at the 24K rate. */
+export interface GoldPaymentInput {
+  weightMg: bigint
+  touchBps: number
+  ratePaisePerGram: bigint
+}
+
+export function calculateGoldPayment(gold: GoldPaymentInput) {
+  if (gold.weightMg <= 0n) throw new Error('Gold weight must be greater than 0')
+  if (gold.touchBps <= 0 || gold.touchBps > 10000) throw new Error('Gold touch must be between 0 and 100%')
+  if (gold.ratePaisePerGram <= 0n) throw new Error('Gold rate must be greater than 0')
+  const fineMg = calcFineWeightMg(gold.weightMg, gold.touchBps, 0)
+  return { fineMg, valuePaise: fineMetalValuePaise(fineMg, gold.ratePaisePerGram) }
+}
+
+/** Gold received from a customer goes into Gold Stock as scrap so it is counted in stock grams. */
+async function addReceivedGoldToStock(
+  tx: Prisma.TransactionClient,
+  args: { paymentId: string; gold: GoldPaymentInput; fineMg: bigint; valuePaise: bigint; customerName: string; performedById: string },
+) {
+  const touchLabel = `${(args.gold.touchBps / 100).toFixed(2)}%`
+  const stock = await tx.goldStock.create({
+    data: {
+      stockId: `RG-${args.paymentId}`,
+      materialType: MaterialType.GOLD_SCRAP,
+      metal: MetalType.GOLD,
+      purity: touchLabel,
+      karat: touchLabel,
+      grossWeightMg: args.gold.weightMg,
+      fineGoldWeightMg: args.fineMg,
+      purchaseDate: new Date(),
+      purchaseRatePaisePerGram: (args.valuePaise * 1000n) / args.gold.weightMg,
+      purchaseValuePaise: args.valuePaise,
+      currentLocation: 'Vault A',
+      status: GoldStockStatus.AVAILABLE,
+      referenceNumber: args.paymentId,
+    },
+  })
+  await tx.stockMovement.create({
+    data: {
+      itemType: StockItemType.GOLD,
+      itemId: stock.id,
+      itemName: `Gold received (${touchLabel})`,
+      fromLocation: `Customer (${args.customerName})`,
+      toLocation: stock.currentLocation,
+      weightMg: args.gold.weightMg,
+      reason: `Gold payment ${args.paymentId}`,
+      reference: args.paymentId,
+      performedById: args.performedById,
+    },
+  })
+}
+
+const goldPaymentFields = (gold: GoldPaymentInput, fineMg: bigint) => ({
+  goldWeightMg: gold.weightMg,
+  goldTouchBps: gold.touchBps,
+  goldFineWeightMg: fineMg,
+  goldRatePaisePerGram: gold.ratePaisePerGram,
+})
+
 export interface CreateSaleInput {
   customerId: string
   customerName: string
@@ -48,6 +110,8 @@ export interface CreateSaleInput {
   items: CreateSaleItemInput[]
   paymentMode?: PaymentMode
   paidAmountPaise?: bigint
+  /** Required when paymentMode is GOLD — the paid amount is then the gold's value. */
+  goldPayment?: GoldPaymentInput | null
   oldGoldAdjustmentPaise?: bigint
   paymentRef?: string | null
   branch?: string
@@ -72,6 +136,8 @@ export interface RecordSalePaymentInput {
   customerName: string
   amountPaise: bigint
   paymentMode: PaymentMode
+  /** Required when paymentMode is GOLD — amountPaise is then computed from it. */
+  gold?: GoldPaymentInput | null
   transactionId?: string | null
   remarks?: string | null
   receivedById: string
@@ -181,7 +247,14 @@ export const SalesService = {
       const grossTotalPaise = subtotalPaise - totalDiscountPaise + totalGstPaise
       const grandTotalPaise = grossTotalPaise > oldGoldAdjustmentPaise ? grossTotalPaise - oldGoldAdjustmentPaise : 0n
 
-      const paidAmountPaise = input.paidAmountPaise ?? grandTotalPaise
+      if (input.paymentMode === PaymentMode.GOLD && !input.goldPayment) {
+        throw new Error('Gold weight, touch and rate are required for a gold payment')
+      }
+      const goldCalc = input.paymentMode === PaymentMode.GOLD && input.goldPayment ? calculateGoldPayment(input.goldPayment) : null
+      if (goldCalc && goldCalc.valuePaise > grandTotalPaise) {
+        throw new Error('Gold received is worth more than the bill total. Reduce the gold weight.')
+      }
+      const paidAmountPaise = goldCalc ? goldCalc.valuePaise : input.paidAmountPaise ?? grandTotalPaise
       const dueAmountPaise = grandTotalPaise > paidAmountPaise ? grandTotalPaise - paidAmountPaise : 0n
 
       let status: SaleStatus = SaleStatus.PAID
@@ -311,8 +384,19 @@ export const SalesService = {
             status: PaymentStatus.COMPLETED,
             receivedById: input.billedById,
             remarks: `Payment for invoice ${invoiceNo}`,
+            ...(goldCalc && input.goldPayment ? goldPaymentFields(input.goldPayment, goldCalc.fineMg) : {}),
           },
         })
+        if (goldCalc && input.goldPayment) {
+          await addReceivedGoldToStock(tx, {
+            paymentId,
+            gold: input.goldPayment,
+            fineMg: goldCalc.fineMg,
+            valuePaise: goldCalc.valuePaise,
+            customerName: input.customerName,
+            performedById: input.billedById,
+          })
+        }
       }
 
       // 7. Update Customer aggregates
@@ -441,6 +525,21 @@ export const SalesService = {
    */
   async recordPayment(input: RecordSalePaymentInput) {
     return db.$transaction(async (tx) => {
+      // Gold payments are valued on the server: fine gm (weight × touch) × rate
+      if (input.paymentMode === PaymentMode.GOLD && !input.gold) {
+        throw new Error('Gold weight, touch and rate are required for a gold payment')
+      }
+      const goldCalc = input.paymentMode === PaymentMode.GOLD && input.gold ? calculateGoldPayment(input.gold) : null
+      const amountPaise = goldCalc ? goldCalc.valuePaise : input.amountPaise
+      if (amountPaise <= 0n) throw new Error('Payment amount must be greater than 0')
+
+      const sale = input.saleId ? await tx.sale.findUnique({ where: { id: input.saleId } }) : null
+      if (sale && amountPaise > sale.dueAmountPaise) {
+        throw new Error(
+          `Payment ₹${(Number(amountPaise) / 100).toFixed(2)} is more than the due ₹${(Number(sale.dueAmountPaise) / 100).toFixed(2)}`
+        )
+      }
+
       const paymentId = await generatePaymentId(tx)
 
       const payment = await tx.payment.create({
@@ -450,20 +549,31 @@ export const SalesService = {
           invoiceNo: input.invoiceNo || null,
           customerId: input.customerId,
           customerName: input.customerName,
-          amountPaise: input.amountPaise,
+          amountPaise,
           paymentMode: input.paymentMode,
           transactionId: input.transactionId || null,
           status: PaymentStatus.COMPLETED,
           receivedById: input.receivedById,
           remarks: input.remarks || null,
+          ...(goldCalc && input.gold ? goldPaymentFields(input.gold, goldCalc.fineMg) : {}),
         },
       })
 
+      if (goldCalc && input.gold) {
+        await addReceivedGoldToStock(tx, {
+          paymentId,
+          gold: input.gold,
+          fineMg: goldCalc.fineMg,
+          valuePaise: goldCalc.valuePaise,
+          customerName: input.customerName,
+          performedById: input.receivedById,
+        })
+      }
+
       // If tied to a specific sale, update the sale due/paid amounts
       if (input.saleId) {
-        const sale = await tx.sale.findUnique({ where: { id: input.saleId } })
         if (sale) {
-          const newPaid = sale.paidAmountPaise + input.amountPaise
+          const newPaid = sale.paidAmountPaise + amountPaise
           const newDue = sale.grandTotalPaise > newPaid ? sale.grandTotalPaise - newPaid : 0n
           const newStatus = newDue === 0n ? SaleStatus.PAID : SaleStatus.PARTIAL
 
@@ -482,8 +592,8 @@ export const SalesService = {
       await tx.customer.update({
         where: { id: input.customerId },
         data: {
-          totalPaidPaise: { increment: input.amountPaise },
-          totalDuePaise: { decrement: input.amountPaise },
+          totalPaidPaise: { increment: amountPaise },
+          totalDuePaise: { decrement: amountPaise },
         },
       })
 
@@ -495,7 +605,7 @@ export const SalesService = {
           action: 'RECORD_PAYMENT',
           entity: 'Payment',
           entityId: payment.id,
-          details: `Received ₹${(Number(input.amountPaise) / 100).toFixed(2)} from ${input.customerName} (${input.paymentMode})`,
+          details: `Received ₹${(Number(amountPaise) / 100).toFixed(2)} from ${input.customerName} (${input.paymentMode}${goldCalc && input.gold ? `: ${(Number(input.gold.weightMg) / 1000).toFixed(3)} g × ${(input.gold.touchBps / 100).toFixed(2)}% = ${(Number(goldCalc.fineMg) / 1000).toFixed(3)} g fine` : ''})`,
           ipAddress: input.ipAddress || null,
         },
       })
