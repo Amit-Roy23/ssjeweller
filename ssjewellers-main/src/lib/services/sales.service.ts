@@ -14,6 +14,7 @@ import {
   generatePaymentId,
   generateReturnId,
 } from './sequence.service'
+import { fineWeightMg as calcFineWeightMg, fineMetalValuePaise } from '@/lib/fine-gold'
 
 export interface CreateSaleItemInput {
   productId?: string | null
@@ -32,6 +33,10 @@ export interface CreateSaleItemInput {
   discountPaise?: bigint
   gstRateBps?: number // 300 = 3%
   quantity?: number
+  /** Touch / purity in bps (9200 = 92%). When set, the line is billed on fine weight. */
+  touchBps?: number | null
+  /** Wastage in bps (300 = 3%), added to touch. */
+  wastageBps?: number | null
 }
 
 export interface CreateSaleInput {
@@ -103,8 +108,15 @@ export function calculateLineItem(item: CreateSaleItemInput) {
   const quantity = item.quantity ?? 1
   const stoneWeightMg = item.stoneWeightMg ?? 0n
 
-  // Metal Value in Paise = (netWeightMg * ratePaisePerGram) / 1000 mg
-  const metalValuePaise = (item.netWeightMg * item.ratePaisePerGram) / 1000n
+  // Fine-gold billing: Fine Wt = Net Wt × (Touch% + Wastage%), valued at the fine (24K) rate.
+  // Legacy lines (no touch) keep: Metal Value = netWeightMg × rate / 1000.
+  const isFineLine = item.touchBps != null
+  const touchBps = isFineLine ? item.touchBps! : null
+  const wastageBps = isFineLine ? item.wastageBps ?? 0 : null
+  const fineWeightMg = isFineLine ? calcFineWeightMg(item.netWeightMg, touchBps!, wastageBps!) : null
+  const metalValuePaise = fineWeightMg != null
+    ? fineMetalValuePaise(fineWeightMg, item.ratePaisePerGram)
+    : (item.netWeightMg * item.ratePaisePerGram) / 1000n
 
   // Subtotal = (Metal + Making + Stone + Other) * Quantity
   const singleSubtotalPaise = metalValuePaise + makingAmountPaise + stoneAmountPaise + otherChargesPaise
@@ -128,6 +140,9 @@ export function calculateLineItem(item: CreateSaleItemInput) {
     discountPaise,
     gstRateBps,
     quantity,
+    touchBps,
+    wastageBps,
+    fineWeightMg,
     subtotalPaise,
     gstAmountPaise,
     totalPaise,
@@ -269,6 +284,9 @@ export const SalesService = {
               gstAmountPaise: it.gstAmountPaise,
               totalPaise: it.totalPaise,
               quantity: it.quantity,
+              touchBps: it.touchBps,
+              wastageBps: it.wastageBps,
+              fineWeightMg: it.fineWeightMg,
             })),
           },
         },

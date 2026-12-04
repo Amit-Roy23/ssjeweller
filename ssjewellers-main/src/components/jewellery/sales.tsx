@@ -34,6 +34,7 @@ import {
   useAuthMe,
 } from '@/lib/hooks/use-erp-queries'
 import { toast } from 'sonner'
+import { calculateFineLine, defaultTouchPercent, percentToBps } from '@/lib/fine-gold'
 
 const PAGE_SIZE = 8
 
@@ -65,6 +66,7 @@ export function SalesView() {
   const recordPaymentMutation = useRecordPayment()
 
   const currency = settingsData?.settings?.currency || '₹'
+  const defaultGoldRate = Number(settingsData?.settings?.defaultGoldRate24K || 7250)
   const currentUser = authData?.user
   const customers: Customer[] = (customersData?.customers || []).map((c: any) => ({
     id: c.id,
@@ -135,6 +137,9 @@ export function SalesView() {
       gstAmount: Number(it.gstAmountPaise || 0) / 100,
       total: Number(it.totalPaise || 0) / 100,
       quantity: it.quantity || 1,
+      touch: it.touchBps != null ? Number(it.touchBps) / 100 : undefined,
+      wastage: it.wastageBps != null ? Number(it.wastageBps) / 100 : undefined,
+      fineWeight: it.fineWeightMg != null ? Number(it.fineWeightMg) / 1000 : undefined,
     })),
     subtotal: Number(s.subtotalPaise || 0) / 100,
     totalMaking: Number(s.totalMakingPaise || 0) / 100,
@@ -219,6 +224,8 @@ export function SalesView() {
           discountPaise: Math.round((it.discount || 0) * 100),
           gstRateBps: Math.round((it.gstRate || 3) * 100),
           quantity: it.quantity || 1,
+          touchBps: it.touch != null ? percentToBps(it.touch) : null,
+          wastageBps: it.touch != null ? percentToBps(it.wastage || 0) : null,
         })),
       }
 
@@ -384,6 +391,7 @@ export function SalesView() {
         customers={customers}
         products={products}
         currency={currency}
+        defaultGoldRate={defaultGoldRate}
         isSaving={createSaleMutation.isPending}
         onSave={handleCreateSale}
       />
@@ -427,17 +435,54 @@ export function SalesView() {
   )
 }
 
-function NewBillDialog({ open, onOpenChange, customers, products, currency, isSaving, onSave }: {
+const toMg = (g: number) => BigInt(Math.round((g || 0) * 1000))
+const toPaise = (r: number) => BigInt(Math.round((r || 0) * 100))
+const fmtG = (g: number) => `${g.toFixed(3)} g`
+const fmtPct = (p: number) => `${Number(p.toFixed(2))}%`
+
+/** Number input that keeps the typed text (no "0150.23" / lost-decimal glitches). */
+function NumInput({ value, onValueChange, className, ...rest }: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange' | 'type'> & {
+  value: number
+  onValueChange: (v: number) => void
+}) {
+  const [text, setText] = React.useState(value ? String(value) : '')
+  const [synced, setSynced] = React.useState(value)
+  if (value !== synced) {
+    // value changed from outside (e.g. reset / product added) — resync the text
+    setSynced(value)
+    if ((parseFloat(text) || 0) !== value) setText(value ? String(value) : '')
+  }
+  return (
+    <Input
+      type="number"
+      inputMode="decimal"
+      placeholder="0"
+      value={text}
+      onChange={(e) => {
+        const v = parseFloat(e.target.value) || 0
+        setText(e.target.value)
+        setSynced(v)
+        onValueChange(v)
+      }}
+      className={className}
+      {...rest}
+    />
+  )
+}
+
+function NewBillDialog({ open, onOpenChange, customers, products, currency, defaultGoldRate, isSaving, onSave }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   customers: Customer[]
   products: Product[]
   currency: string
+  defaultGoldRate: number
   isSaving: boolean
   onSave: (sale: any) => void
 }) {
   const [customerId, setCustomerId] = React.useState('')
   const [items, setItems] = React.useState<SaleItem[]>([])
+  const [goldRate, setGoldRate] = React.useState(defaultGoldRate)
   const [oldGoldAdj, setOldGoldAdj] = React.useState(0)
   const [paymentMode, setPaymentMode] = React.useState<PaymentMode>('CASH')
   const [amountPaid, setAmountPaid] = React.useState(0)
@@ -447,12 +492,13 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
     if (open) {
       setCustomerId(customers[0]?.id || '')
       setItems([])
+      setGoldRate(defaultGoldRate)
       setOldGoldAdj(0)
       setPaymentMode('CASH')
       setAmountPaid(0)
       setStatus('PAID')
     }
-  }, [open, customers])
+  }, [open, customers, defaultGoldRate])
 
   const customer = customers.find((c) => c.id === customerId)
 
@@ -460,9 +506,9 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
     const p = products.find((x) => x.id === productId)
     if (!p) return
     if (items.some((i) => i.productId === p.id)) { toast.error('Product already added'); return }
-    const makingAmount = p.makingCharge
-    const rate = Math.max(100, Math.round((p.sellingPrice - p.makingCharge) / Math.max(0.1, p.netWeight || p.grossWeight || 1)))
-    const subtotal = p.sellingPrice
+    const netWeight = p.netWeight || p.grossWeight || 0
+    // Product wastage is stored in grams — express it as % of net weight
+    const wastage = netWeight > 0 && p.wastage > 0 ? Math.round((p.wastage / netWeight) * 10000) / 100 : 0
     setItems((arr) => [...arr, {
       productId: p.id,
       productCode: p.productCode,
@@ -471,44 +517,72 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
       metal: p.metal || 'GOLD',
       purity: p.purity || '22K',
       grossWeight: p.grossWeight,
-      netWeight: p.netWeight,
+      netWeight,
       stoneWeight: p.stoneWeight,
-      rate,
-      makingAmount,
+      rate: goldRate,
+      makingAmount: p.makingCharge,
       stoneAmount: 0,
       otherCharges: p.otherCharges,
-      subtotal,
+      subtotal: 0,
       discount: 0,
       gstRate: p.gstRate || 3,
       gstAmount: 0,
-      total: subtotal,
+      total: 0,
       quantity: 1,
+      touch: defaultTouchPercent(p.purity),
+      wastage,
     }])
   }
 
   const removeItem = (i: number) => setItems((arr) => arr.filter((_, idx) => idx !== i))
-  const updateQty = (i: number, qty: number) => setItems((arr) => arr.map((it, idx) => idx === i ? {
-    ...it,
-    quantity: Math.max(1, qty),
-    total: it.subtotal * Math.max(1, qty),
-  } : it))
+  const updateItem = (i: number, patch: Partial<SaleItem>) => setItems((arr) => arr.map((it, idx) => {
+    if (idx !== i) return it
+    const next = { ...it, ...patch }
+    // Editing net weight keeps gross = net + stones
+    if (patch.netWeight != null) next.grossWeight = Math.round((patch.netWeight + (it.stoneWeight || 0)) * 1000) / 1000
+    return next
+  }))
+
+  // Same integer math as the server (src/lib/fine-gold.ts) so the preview equals the saved bill
+  const lines = React.useMemo(() => items.map((it) => calculateFineLine({
+    netWeightMg: toMg(it.netWeight),
+    touchBps: percentToBps(it.touch ?? 0),
+    wastageBps: percentToBps(it.wastage ?? 0),
+    ratePaisePerGram: toPaise(goldRate),
+    makingAmountPaise: toPaise(it.makingAmount),
+    stoneAmountPaise: toPaise(it.stoneAmount),
+    otherChargesPaise: toPaise(it.otherCharges),
+    gstRateBps: percentToBps(it.gstRate || 3),
+  })), [items, goldRate])
 
   const totals = React.useMemo(() => {
-    const totalGram = items.reduce((s, it) => s + (it.netWeight || it.grossWeight || 0) * it.quantity, 0)
-    const subtotal = items.reduce((s, it) => s + it.subtotal * it.quantity, 0)
-    const totalMaking = items.reduce((s, it) => s + it.makingAmount * it.quantity, 0)
-    const grandTotal = Math.max(0, subtotal - oldGoldAdj)
-    return { totalGram, subtotal, totalMaking, totalGst: 0, grandTotal }
-  }, [items, oldGoldAdj])
+    const totalNet = items.reduce((s, it) => s + (it.netWeight || 0), 0)
+    const totalFine = lines.reduce((s, l) => s + Number(l.fineWeightMg) / 1000, 0)
+    const subtotalP = lines.reduce((s, l) => s + l.subtotalPaise, 0n)
+    const gstP = lines.reduce((s, l) => s + l.gstAmountPaise, 0n)
+    const oldP = toPaise(oldGoldAdj)
+    const gross = subtotalP + gstP
+    const grandP = gross > oldP ? gross - oldP : 0n
+    return {
+      totalNet,
+      totalFine,
+      subtotal: Number(subtotalP) / 100,
+      gst: Number(gstP) / 100,
+      grandTotal: Number(grandP) / 100,
+    }
+  }, [items, lines, oldGoldAdj])
 
-  const valid = items.length > 0 && !!customerId
+  const itemError = items.find((it) =>
+    !(it.netWeight > 0) || !((it.touch ?? 0) > 0 && (it.touch ?? 0) <= 100) || (it.wastage ?? 0) < 0 || (it.wastage ?? 0) > 50,
+  )
+  const valid = items.length > 0 && !!customerId && goldRate > 0 && !itemError
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
       <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>New Bill</DialogTitle>
-          <DialogDescription>Create a new sales invoice</DialogDescription>
+          <DialogDescription>Billed on fine weight: Net Wt × (Touch % + Wastage %)</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
@@ -530,33 +604,71 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
             )}
           </div>
 
+          <div className="space-y-1.5 max-w-xs">
+            <Label>Fine Gold Rate — 24K (₹/g) *</Label>
+            <NumInput value={goldRate} onValueChange={setGoldRate} step="0.01" min="0" />
+          </div>
+
           <div className="space-y-2">
             <Label className="text-xs uppercase tracking-wide text-muted-foreground">Items</Label>
             {products.length > 0 && (
               <Select value="" onValueChange={addItem}>
                 <SelectTrigger><SelectValue placeholder="+ Add product from inventory" /></SelectTrigger>
-                <SelectContent>{products.filter((p) => p.stock > 0 && !items.some((i) => i.productId === p.id)).map((p) => <SelectItem key={p.id} value={p.id}>{p.productCode} · {p.name} · {formatCurrency(p.sellingPrice, currency)} ({p.stock} in stock)</SelectItem>)}</SelectContent>
+                <SelectContent>{products.filter((p) => p.stock > 0 && !items.some((i) => i.productId === p.id)).map((p) => <SelectItem key={p.id} value={p.id}>{p.productCode} · {p.name} · {p.purity} · {(p.netWeight || p.grossWeight).toFixed(3)} g ({p.stock} in stock)</SelectItem>)}</SelectContent>
               </Select>
             )}
             {items.length === 0 ? <p className="text-xs text-muted-foreground py-4 text-center bg-muted/30 rounded-md">No items added</p> : (
               <div className="border border-border rounded-lg overflow-hidden">
-                {items.map((it, idx) => (
-                  <div key={idx} className="flex items-center gap-2 p-2 border-b border-border last:border-0">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate">{it.name}</p>
-                      <p className="text-[11px] text-muted-foreground">{it.productCode} · {it.purity} · {it.netWeight.toFixed(2)}g</p>
+                {items.map((it, idx) => {
+                  const line = lines[idx]
+                  const totalPct = (it.touch ?? 0) + (it.wastage ?? 0)
+                  const fine = line ? Number(line.fineWeightMg) / 1000 : 0
+                  return (
+                    <div key={it.productId ?? idx} className="p-2.5 border-b border-border last:border-0 space-y-2">
+                      <div className="flex items-start gap-2">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-medium truncate">{it.name}</p>
+                          <p className="text-[11px] text-muted-foreground">{it.productCode} · {it.purity}{it.stoneWeight > 0 ? ` · stones ${fmtG(it.stoneWeight)}` : ''}</p>
+                        </div>
+                        <p className="text-sm font-semibold tabular-nums text-right">{formatCurrency(line ? Number(line.subtotalPaise) / 100 : 0, currency)}</p>
+                        <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={() => removeItem(idx)}><X className="h-3.5 w-3.5" /></Button>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                        <Field label="Net Wt (g)">
+                          <NumInput value={it.netWeight} onValueChange={(v) => updateItem(idx, { netWeight: v })} step="0.001" min="0" className="h-8 px-2 tabular-nums" />
+                        </Field>
+                        <Field label="Touch %">
+                          <NumInput value={it.touch ?? 0} onValueChange={(v) => updateItem(idx, { touch: v })} step="0.01" min="0" max="100" className="h-8 px-2 tabular-nums" />
+                        </Field>
+                        <Field label="Wastage %">
+                          <NumInput value={it.wastage ?? 0} onValueChange={(v) => updateItem(idx, { wastage: v })} step="0.01" min="0" max="50" className="h-8 px-2 tabular-nums" />
+                        </Field>
+                        <Field label="Total %">
+                          <div className="h-8 px-2 flex items-center rounded-md bg-muted/50 text-sm font-medium tabular-nums">{fmtPct(totalPct)}</div>
+                        </Field>
+                        <Field label="Fine Wt (g)">
+                          <div className="h-8 px-2 flex items-center rounded-md bg-amber-500/10 text-sm font-semibold text-amber-700 dark:text-amber-400 tabular-nums">{fine.toFixed(3)}</div>
+                        </Field>
+                        <Field label="Making (₹)">
+                          <NumInput value={it.makingAmount} onValueChange={(v) => updateItem(idx, { makingAmount: v })} step="0.01" min="0" className="h-8 px-2 tabular-nums" />
+                        </Field>
+                      </div>
+                      <p className="text-[11px] text-muted-foreground tabular-nums">
+                        {fmtG(it.netWeight || 0)} × {fmtPct(totalPct)} = <span className="font-medium text-foreground">{fmtG(fine)} fine</span>
+                        {' '}× {formatCurrency(goldRate, currency)}/g = {formatCurrency(line ? Number(line.metalValuePaise) / 100 : 0, currency)}
+                        {it.makingAmount > 0 && <> + making {formatCurrency(it.makingAmount, currency)}</>}
+                        {it.otherCharges > 0 && <> + other {formatCurrency(it.otherCharges, currency)}</>}
+                      </p>
                     </div>
-                    <Input type="number" min="1" value={it.quantity} onChange={(e) => updateQty(idx, parseInt(e.target.value) || 1)} className="w-14 h-8 text-center" />
-                    <p className="text-sm font-semibold tabular-nums w-24 text-right">{formatCurrency(it.total, currency)}</p>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={() => removeItem(idx)}><X className="h-3.5 w-3.5" /></Button>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
+            {itemError && <p className="text-xs text-rose-500">Each item needs a net weight above 0, touch between 0–100% and wastage between 0–50%.</p>}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1.5"><Label>Old Gold Adjustment (₹)</Label><Input type="number" value={oldGoldAdj} onChange={(e) => setOldGoldAdj(parseFloat(e.target.value) || 0)} /></div>
+            <div className="space-y-1.5"><Label>Old Gold Adjustment (₹)</Label><NumInput value={oldGoldAdj} onValueChange={setOldGoldAdj} step="0.01" min="0" /></div>
             <div className="space-y-1.5"><Label>Payment Mode</Label>
               <Select value={paymentMode} onValueChange={(v) => setPaymentMode(v as PaymentMode)}>
                 <SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{PAYMENT_OPTIONS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}</SelectContent>
@@ -568,26 +680,23 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
               </Select>
             </div>
             {status !== 'PAID' && (
-              <div className="space-y-1.5"><Label>Amount Paid (₹)</Label><Input type="number" value={amountPaid} onChange={(e) => setAmountPaid(parseFloat(e.target.value) || 0)} /></div>
+              <div className="space-y-1.5"><Label>Amount Paid (₹)</Label><NumInput value={amountPaid} onValueChange={setAmountPaid} step="0.01" min="0" /></div>
             )}
           </div>
 
           <div className="bg-muted/40 rounded-lg p-3 space-y-2 text-sm">
-            {oldGoldAdj > 0 && (
-              <>
-                <Row label="Sub Total" value={formatCurrency(totals.subtotal, currency)} />
-                <Row label="Old Gold Adj" value={`- ${formatCurrency(oldGoldAdj, currency)}`} />
-                <div className="border-t border-border my-1" />
-              </>
-            )}
+            <Row label="Total Net Weight" value={fmtG(totals.totalNet)} />
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm sm:text-base">Grand Gram</span>
-              <span className="text-base sm:text-lg font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                {totals.totalGram.toFixed(2)} g
-              </span>
+              <span className="text-muted-foreground">Total Fine Gold</span>
+              <span className="font-bold text-amber-600 dark:text-amber-400 tabular-nums">{fmtG(totals.totalFine)}</span>
             </div>
+            <div className="border-t border-border my-1" />
+            <Row label="Sub Total" value={formatCurrency(totals.subtotal, currency)} />
+            <Row label="GST" value={formatCurrency(totals.gst, currency)} />
+            {oldGoldAdj > 0 && <Row label="Old Gold Adj" value={`- ${formatCurrency(oldGoldAdj, currency)}`} />}
+            <div className="border-t border-border my-1" />
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-sm sm:text-base">Total Amount</span>
+              <span className="font-semibold text-sm sm:text-base">Grand Total</span>
               <span className="text-lg sm:text-xl font-bold text-primary tabular-nums">
                 {formatCurrency(totals.grandTotal, currency)}
               </span>
@@ -602,9 +711,8 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
             customerPhone: customer?.phone ?? '',
             customerAddress: customer?.address,
             customerGstin: customer?.gstin,
-            items,
+            items: items.map((it) => ({ ...it, rate: goldRate, quantity: 1 })),
             subtotal: totals.subtotal,
-            totalMaking: totals.totalMaking,
             grandTotal: totals.grandTotal,
             paidAmount: status === 'PAID' ? totals.grandTotal : amountPaid,
             paymentMode,
@@ -617,6 +725,10 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, isSa
       </DialogContent>
     </Dialog>
   )
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="space-y-1 min-w-0"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>{children}</div>
 }
 
 function Row({ label, value }: { label: string; value: string }) {
@@ -653,31 +765,36 @@ function ViewBillDialog({ sale, onClose, currency }: {
                     <Gem className="h-4 w-4 mt-0.5 text-primary shrink-0" />
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium">{it.name}</p>
-                      <p className="text-[11px] text-muted-foreground">{it.productCode} · {it.purity} · {it.netWeight.toFixed(2)}g net</p>
+                      <p className="text-[11px] text-muted-foreground">{it.productCode} · {it.purity} · {it.netWeight.toFixed(3)} g net</p>
+                      {it.touch != null && (
+                        <p className="text-[11px] text-muted-foreground tabular-nums">
+                          Touch {fmtPct(it.touch)} + Wastage {fmtPct(it.wastage ?? 0)} = {fmtPct(it.touch + (it.wastage ?? 0))}
+                          {' '}→ <span className="font-medium text-amber-600 dark:text-amber-400">{fmtG(it.fineWeight ?? 0)} fine</span> @ {formatCurrency(it.rate, currency)}/g
+                        </p>
+                      )}
                     </div>
                     <div className="text-right shrink-0">
-                      <p className="text-[11px] text-muted-foreground">x{it.quantity}</p>
+                      {it.quantity > 1 && <p className="text-[11px] text-muted-foreground">x{it.quantity}</p>}
                       <p className="text-sm font-semibold tabular-nums">{formatCurrency(it.total, currency)}</p>
                     </div>
                   </div>
                 ))}
               </div>
               <div className="space-y-1.5 text-sm">
-                {sale.oldGoldAdjustment > 0 && (
-                  <>
-                    <Row label="Sub Total" value={formatCurrency(sale.subtotal, currency)} />
-                    <Row label="Old Gold Adj" value={`- ${formatCurrency(sale.oldGoldAdjustment, currency)}`} />
-                    <div className="border-t border-border my-1" />
-                  </>
+                <Row label="Total Net Weight" value={fmtG(sale.items.reduce((sum, it) => sum + (it.netWeight || it.grossWeight || 0) * it.quantity, 0))} />
+                {sale.items.some((it) => it.fineWeight != null) && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Total Fine Gold</span>
+                    <span className="font-bold text-amber-600 dark:text-amber-400 tabular-nums">{fmtG(sale.items.reduce((sum, it) => sum + (it.fineWeight ?? 0) * it.quantity, 0))}</span>
+                  </div>
                 )}
+                <div className="border-t border-border my-1" />
+                <Row label="Sub Total" value={formatCurrency(sale.subtotal, currency)} />
+                {sale.totalGst > 0 && <Row label="GST" value={formatCurrency(sale.totalGst, currency)} />}
+                {sale.oldGoldAdjustment > 0 && <Row label="Old Gold Adj" value={`- ${formatCurrency(sale.oldGoldAdjustment, currency)}`} />}
+                <div className="border-t border-border my-1" />
                 <div className="flex items-center justify-between">
-                  <span className="font-semibold">Grand Gram</span>
-                  <span className="text-base font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                    {sale.items.reduce((sum, it) => sum + (it.netWeight || it.grossWeight || 0) * it.quantity, 0).toFixed(2)} g
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">Total Amount</span>
+                  <span className="font-semibold">Grand Total</span>
                   <span className="text-lg font-bold text-primary tabular-nums">
                     {formatCurrency(sale.grandTotal, currency)}
                   </span>
