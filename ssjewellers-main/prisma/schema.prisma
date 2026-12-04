@@ -75,6 +75,8 @@ enum PaymentMode {
   BANK
   CHEQUE
   CREDIT
+  RTGS
+  GOLD
 }
 
 enum SaleStatus {
@@ -549,6 +551,11 @@ model Payment {
   receivedById  String
   receivedBy    User          @relation("ReceivedByPayments", fields: [receivedById], references: [id], onDelete: Restrict)
   remarks       String?
+  // Gold payments (paymentMode = GOLD): weight × touch = fine gm, valued at goldRate
+  goldWeightMg         BigInt?
+  goldTouchBps         Int?
+  goldFineWeightMg     BigInt?
+  goldRatePaisePerGram BigInt?
   date          DateTime      @default(now())
   createdAt     DateTime      @default(now())
 
@@ -631,6 +638,8 @@ model PurchaseItem {
   makingChargesPaise BigInt      @default(0)
   taxPaise          BigInt       @default(0)
   totalPaise        BigInt
+  touchBps          Int?         // Touch / purity, 9950 = 99.5% (gram-only purchases)
+  fineWeightMg      BigInt?      // netWeightMg × touch
   createdAt         DateTime     @default(now())
 
   @@index([purchaseId])

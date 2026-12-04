@@ -6,9 +6,16 @@ import { requirePermission } from '@/lib/auth/guards'
 import { SalesService } from '@/lib/services/sales.service'
 import { jsonResponse, errorResponse } from '@/lib/api-helpers'
 
+const goldPaymentSchema = z.object({
+  weightMg: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+  touchBps: z.number().int().min(1).max(10000),
+  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+})
+
 const paymentSchema = z.object({
   amountPaise: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
   paymentMode: z.nativeEnum(PaymentMode),
+  gold: goldPaymentSchema.optional().nullable(),
   transactionId: z.string().optional().nullable(),
   remarks: z.string().optional().nullable(),
 })
@@ -41,6 +48,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       customerName: sale.customerName,
       amountPaise: parsed.data.amountPaise,
       paymentMode: parsed.data.paymentMode,
+      gold: parsed.data.gold ?? null,
       transactionId: parsed.data.transactionId,
       remarks: parsed.data.remarks,
       receivedById: user.id,

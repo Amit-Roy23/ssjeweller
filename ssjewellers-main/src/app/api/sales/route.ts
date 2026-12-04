@@ -28,6 +28,12 @@ const saleItemSchema = z.object({
   wastageBps: z.number().int().min(0).max(MAX_WASTAGE_BPS).optional().nullable(),
 })
 
+const goldPaymentSchema = z.object({
+  weightMg: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+  touchBps: z.number().int().min(1).max(10000),
+  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+})
+
 const createSaleSchema = z.object({
   customerId: z.string().min(1, 'Customer is required'),
   customerName: z.string().min(1, 'Customer name is required'),
@@ -37,6 +43,7 @@ const createSaleSchema = z.object({
   items: z.array(saleItemSchema).min(1, 'At least one line item is required'),
   paymentMode: z.nativeEnum(PaymentMode).default(PaymentMode.CASH),
   paidAmountPaise: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : undefined)),
+  goldPayment: goldPaymentSchema.optional().nullable(),
   oldGoldAdjustmentPaise: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : 0n)),
   paymentRef: z.string().optional().nullable(),
   branch: z.string().default('Main Branch'),

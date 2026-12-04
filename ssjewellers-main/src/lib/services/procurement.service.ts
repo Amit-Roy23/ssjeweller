@@ -5,6 +5,7 @@ import {
 } from '@prisma/client'
 import { db } from '@/lib/db'
 import { generatePurchaseId } from './sequence.service'
+import { fineWeightMg } from '@/lib/fine-gold'
 
 export interface CreatePurchaseItemInput {
   materialType?: MaterialType
@@ -15,6 +16,8 @@ export interface CreatePurchaseItemInput {
   ratePaisePerGram: bigint
   makingChargesPaise?: bigint
   taxPaise?: bigint
+  /** Touch in bps (9950 = 99.5%). Gram-only purchases record fine weight = net × touch. */
+  touchBps?: number | null
 }
 
 export interface CreatePurchaseInput {
@@ -46,6 +49,8 @@ export const ProcurementService = {
 
         return {
           ...it,
+          touchBps: it.touchBps ?? null,
+          fineWeightMg: it.touchBps != null ? fineWeightMg(it.netWeightMg, it.touchBps, 0) : null,
           materialType: it.materialType ?? MaterialType.GOLD_BAR,
           makingChargesPaise,
           taxPaise,
@@ -61,8 +66,11 @@ export const ProcurementService = {
       const grandTotalPaise = subtotalPaise + totalTaxPaise
       const paidAmountPaise = input.paidAmountPaise ?? grandTotalPaise
 
+      // Gram-only purchases carry no ₹ value — nothing is due, so they are PAID
       let paymentStatus: PurchasePaymentStatus = PurchasePaymentStatus.PAID
-      if (paidAmountPaise < grandTotalPaise && paidAmountPaise > 0n) {
+      if (grandTotalPaise === 0n) {
+        paymentStatus = PurchasePaymentStatus.PAID
+      } else if (paidAmountPaise < grandTotalPaise && paidAmountPaise > 0n) {
         paymentStatus = PurchasePaymentStatus.PARTIAL
       } else if (paidAmountPaise === 0n) {
         paymentStatus = PurchasePaymentStatus.DUE
@@ -95,6 +103,8 @@ export const ProcurementService = {
               makingChargesPaise: it.makingChargesPaise,
               taxPaise: it.taxPaise,
               totalPaise: it.totalPaise,
+              touchBps: it.touchBps,
+              fineWeightMg: it.fineWeightMg,
             })),
           },
         },
@@ -118,7 +128,7 @@ export const ProcurementService = {
           action: 'CREATE_PURCHASE',
           entity: 'Purchase',
           entityId: purchase.id,
-          details: `Created Purchase ${purchaseId} from ${input.supplierName} (₹${(Number(grandTotalPaise)/100).toFixed(2)})`,
+          details: `Created Purchase ${purchaseId} from ${input.supplierName} (${(Number(calculatedItems.reduce((a, it) => a + it.grossWeightMg, 0n)) / 1000).toFixed(3)} g gross, ${(Number(calculatedItems.reduce((a, it) => a + (it.fineWeightMg ?? 0n), 0n)) / 1000).toFixed(3)} g fine)`,
           ipAddress: input.ipAddress || null,
         },
       })

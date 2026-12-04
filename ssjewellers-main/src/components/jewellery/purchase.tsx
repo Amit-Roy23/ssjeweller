@@ -19,6 +19,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { formatCurrency, formatCompact, formatDate } from '@/lib/store'
+import { defaultTouchPercent, fineWeightMg, formatGrams, percentToBps } from '@/lib/fine-gold'
 import { MATERIAL_OPTIONS, type Purchase, type PurchaseItem, type MaterialType, type Supplier } from '@/lib/types'
 import { StatusBadge } from './status-badge'
 import {
@@ -69,6 +70,8 @@ export function PurchaseView() {
       makingCharges: Number(it.makingChargesPaise || 0) / 100,
       tax: Number(it.taxPaise || 0) / 100,
       total: Number(it.totalPaise || 0) / 100,
+      touch: it.touchBps != null ? Number(it.touchBps) / 100 : undefined,
+      fineWeight: it.fineWeightMg != null ? Number(it.fineWeightMg) / 1000 : undefined,
     })),
     notes: p.notes || undefined,
     performedBy: p.performedBy?.name || 'Admin',
@@ -91,11 +94,15 @@ export function PurchaseView() {
     return !q || p.purchaseId.toLowerCase().includes(q) || p.supplierName.toLowerCase().includes(q) || p.invoiceNumber.toLowerCase().includes(q)
   })
 
+  // Purchases are tracked in grams only (cancelled purchases excluded)
+  const active = purchases.filter((p) => p.paymentStatus !== 'CANCELLED')
+  const todayStart = new Date(new Date().setHours(0, 0, 0, 0))
+  const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
   const stats = {
-    today: purchases.filter((p) => new Date(p.purchaseDate) >= new Date(new Date().setHours(0, 0, 0, 0))).reduce((s, p) => s + p.grandTotal, 0),
-    month: purchases.filter((p) => new Date(p.purchaseDate) >= new Date(new Date().getFullYear(), new Date().getMonth(), 1)).reduce((s, p) => s + p.grandTotal, 0),
-    total: purchases.reduce((s, p) => s + p.grandTotal, 0),
-    due: purchases.reduce((s, p) => s + (p.grandTotal - p.paidAmount), 0),
+    today: active.filter((p) => new Date(p.purchaseDate) >= todayStart).reduce((s, p) => s + purchaseFine(p), 0),
+    month: active.filter((p) => new Date(p.purchaseDate) >= monthStart).reduce((s, p) => s + purchaseFine(p), 0),
+    totalFine: active.reduce((s, p) => s + purchaseFine(p), 0),
+    totalGross: active.reduce((s, p) => s + purchaseGross(p), 0),
   }
 
   const handleCancelPurchase = async () => {
@@ -127,6 +134,7 @@ export function PurchaseView() {
           ratePaisePerGram: Math.round((it.rate || 0) * 100),
           makingChargesPaise: Math.round((it.makingCharges || 0) * 100),
           taxPaise: Math.round((it.tax || 0) * 100),
+          touchBps: it.touch != null ? percentToBps(it.touch) : null,
         })),
       }
       const res = await createPurchaseMutation.mutateAsync(payload)
@@ -142,16 +150,16 @@ export function PurchaseView() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold flex items-center gap-2"><ShoppingCart className="h-5 w-5 text-primary" /> Purchase Management</h2>
-          <p className="text-sm text-muted-foreground mt-0.5">{purchases.length} purchases · {formatCompact(stats.month, currency)} this month</p>
+          <p className="text-sm text-muted-foreground mt-0.5">{purchases.length} purchases · {formatGrams(stats.month)} fine this month</p>
         </div>
         <Button onClick={() => setNewOpen(true)}><Plus className="h-4 w-4 mr-1.5" /> New Purchase</Button>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Today&apos;s Purchase</p><p className="text-base md:text-lg font-bold mt-0.5">{formatCompact(stats.today, currency)}</p></CardContent></Card>
-        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">This Month</p><p className="text-base md:text-lg font-bold mt-0.5">{formatCompact(stats.month, currency)}</p></CardContent></Card>
-        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Total Purchase</p><p className="text-base md:text-lg font-bold mt-0.5">{formatCompact(stats.total, currency)}</p></CardContent></Card>
-        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Due to Suppliers</p><p className="text-base md:text-lg font-bold mt-0.5 text-rose-600 dark:text-rose-400">{formatCompact(stats.due, currency)}</p></CardContent></Card>
+        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Today (fine)</p><p className="text-base md:text-lg font-bold mt-0.5 tabular-nums">{formatGrams(stats.today)}</p></CardContent></Card>
+        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">This Month (fine)</p><p className="text-base md:text-lg font-bold mt-0.5 tabular-nums">{formatGrams(stats.month)}</p></CardContent></Card>
+        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Total Fine</p><p className="text-base md:text-lg font-bold mt-0.5 tabular-nums text-amber-600 dark:text-amber-400">{formatGrams(stats.totalFine)}</p></CardContent></Card>
+        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Total Gross</p><p className="text-base md:text-lg font-bold mt-0.5 tabular-nums">{formatGrams(stats.totalGross)}</p></CardContent></Card>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'purchases' | 'suppliers')}>
@@ -181,14 +189,14 @@ export function PurchaseView() {
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="font-semibold text-sm">{p.purchaseId}</p>
-                          <StatusBadge status={p.paymentStatus} />
+                          {p.paymentStatus === 'CANCELLED' && <StatusBadge status={p.paymentStatus} />}
                         </div>
                         <p className="text-sm mt-0.5">{p.supplierName}</p>
                         <p className="text-[11px] text-muted-foreground">Invoice: {p.invoiceNumber} · {formatDate(p.purchaseDate)} · {p.items.length} item(s)</p>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="text-base font-bold">{formatCurrency(p.grandTotal, currency)}</p>
-                        {p.paymentStatus !== 'PAID' && <p className="text-[10px] text-rose-600 dark:text-rose-400">Due: {formatCurrency(p.grandTotal - p.paidAmount, currency)}</p>}
+                        <p className="text-base font-bold tabular-nums text-amber-600 dark:text-amber-400">{formatGrams(purchaseFine(p))} <span className="text-[10px] font-medium text-muted-foreground">fine</span></p>
+                        <p className="text-[11px] text-muted-foreground tabular-nums">{formatGrams(purchaseGross(p))} gross</p>
                         <div className="flex justify-end gap-1 mt-1">
                           <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setViewPurchaseId(p.id)}><Eye className="h-3.5 w-3.5" /></Button>
                           <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => setCancelId(p.id)}><Trash2 className="h-3.5 w-3.5" /></Button>
@@ -222,24 +230,21 @@ export function PurchaseView() {
           {viewP && (
             <>
               <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">{viewP.purchaseId} <StatusBadge status={viewP.paymentStatus} /></DialogTitle>
+                <DialogTitle className="flex items-center gap-2">{viewP.purchaseId} {viewP.paymentStatus === 'CANCELLED' && <StatusBadge status={viewP.paymentStatus} />}</DialogTitle>
                 <DialogDescription>{viewP.supplierName} · {formatDate(viewP.purchaseDate)}</DialogDescription>
               </DialogHeader>
               <div className="space-y-3">
                 <div className="border border-border rounded-lg overflow-hidden">
                   {viewP.items.map((it, i) => (
                     <div key={i} className="flex items-center justify-between p-2 border-b border-border last:border-0 text-sm">
-                      <div><p className="font-medium">{it.description}</p><p className="text-[11px] text-muted-foreground">{it.materialType.replace(/_/g, ' ')} · {it.purity} · {it.grossWeight}g</p></div>
-                      <p className="font-semibold tabular-nums">{formatCurrency(it.total, currency)}</p>
+                      <div><p className="font-medium">{it.description}</p><p className="text-[11px] text-muted-foreground tabular-nums">{it.materialType.replace(/_/g, ' ')} · {formatGrams(it.grossWeight)} × {it.touch != null ? `${it.touch}%` : it.purity}</p></div>
+                      <p className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">{formatGrams(itemFine(it))}</p>
                     </div>
                   ))}
                 </div>
                 <div className="bg-muted/40 rounded-lg p-3 space-y-1 text-sm">
-                  <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="font-medium">{formatCurrency(viewP.subtotal, currency)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted-foreground">Tax</span><span className="font-medium">{formatCurrency(viewP.totalTax, currency)}</span></div>
-                  <div className="flex justify-between border-t border-border pt-1 mt-1"><span className="font-semibold">Grand Total</span><span className="text-lg font-bold text-primary">{formatCurrency(viewP.grandTotal, currency)}</span></div>
-                  <div className="flex justify-between"><span className="text-muted-foreground">Paid</span><span className="font-medium text-emerald-600 dark:text-emerald-400">{formatCurrency(viewP.paidAmount, currency)}</span></div>
-                  {viewP.grandTotal - viewP.paidAmount > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Due</span><span className="font-medium text-rose-600 dark:text-rose-400">{formatCurrency(viewP.grandTotal - viewP.paidAmount, currency)}</span></div>}
+                  <div className="flex justify-between"><span className="text-muted-foreground">Total Gross</span><span className="font-medium tabular-nums">{formatGrams(purchaseGross(viewP))}</span></div>
+                  <div className="flex justify-between border-t border-border pt-1 mt-1"><span className="font-semibold">Total Fine</span><span className="text-lg font-bold text-amber-600 dark:text-amber-400 tabular-nums">{formatGrams(purchaseFine(viewP))}</span></div>
                 </div>
               </div>
             </>
@@ -281,6 +286,25 @@ function SuppliersTab() {
   const createSupplierMutation = useCreateSupplier()
   const updateSupplierMutation = useUpdateSupplier()
   const deleteSupplierMutation = useDeleteSupplier()
+  const { data: supplierPurchasesData } = usePurchases()
+
+  // Fine grams purchased per supplier (gram-only purchases; cancelled excluded)
+  const fineBySupplier = React.useMemo(() => {
+    const map = new Map<string, { fine: number; count: number }>()
+    for (const p of (supplierPurchasesData?.purchases || []) as any[]) {
+      if (p.paymentStatus === 'CANCELLED' || p.status === 'CANCELLED') continue
+      const fine = (p.items || []).reduce((sum: number, it: any) => sum + itemFine({
+        grossWeight: Number(it.grossWeightMg || 0) / 1000,
+        netWeight: Number(it.netWeightMg || 0) / 1000,
+        purity: it.purity,
+        touch: it.touchBps != null ? Number(it.touchBps) / 100 : undefined,
+        fineWeight: it.fineWeightMg != null ? Number(it.fineWeightMg) / 1000 : undefined,
+      } as PurchaseItem), 0)
+      const cur = map.get(p.supplierId) ?? { fine: 0, count: 0 }
+      map.set(p.supplierId, { fine: cur.fine + fine, count: cur.count + 1 })
+    }
+    return map
+  }, [supplierPurchasesData])
 
   const currency = settingsData?.settings?.currency || '₹'
   const suppliers: Supplier[] = (suppliersData?.suppliers || []).map((s: any) => ({
@@ -366,8 +390,8 @@ function SuppliersTab() {
                     <p className="text-[11px] text-muted-foreground mt-0.5">{s.phone}{s.email && ` · ${s.email}`}</p>
                     {s.gstin && <p className="text-[11px] text-muted-foreground">GSTIN: {s.gstin}</p>}
                     <div className="grid grid-cols-2 gap-1 mt-2 pt-2 border-t border-border text-xs">
-                      <div><p className="text-[10px] text-muted-foreground">Total Purchase</p><p className="font-medium">{formatCompact(s.totalPurchase, currency)}</p></div>
-                      <div><p className="text-[10px] text-muted-foreground">Due</p><p className="font-medium text-rose-600 dark:text-rose-400">{formatCompact(s.totalPurchase - s.totalPaid, currency)}</p></div>
+                      <div><p className="text-[10px] text-muted-foreground">Total Purchase (fine)</p><p className="font-medium tabular-nums text-amber-600 dark:text-amber-400">{formatGrams(fineBySupplier.get(s.id)?.fine ?? 0)}</p></div>
+                      <div><p className="text-[10px] text-muted-foreground">Purchases</p><p className="font-medium tabular-nums">{fineBySupplier.get(s.id)?.count ?? 0}</p></div>
                     </div>
                   </div>
                   <div className="flex flex-col gap-1 shrink-0">
@@ -454,7 +478,7 @@ function SupplierDialog({ open, onOpenChange, editing, isSaving, onSave }: {
   )
 }
 
-function NewPurchaseDialog({ open, onOpenChange, suppliers, currency, isSaving, onSave }: {
+function NewPurchaseDialog({ open, onOpenChange, suppliers, isSaving, onSave }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   suppliers: any[]
@@ -466,32 +490,31 @@ function NewPurchaseDialog({ open, onOpenChange, suppliers, currency, isSaving, 
   const [invoiceNumber, setInvoiceNumber] = React.useState('')
   const [purchaseDate, setPurchaseDate] = React.useState(new Date().toISOString().slice(0, 10))
   const [items, setItems] = React.useState<PurchaseItem[]>([])
-  const [paidAmount, setPaidAmount] = React.useState(0)
   const [notes, setNotes] = React.useState('')
 
   React.useEffect(() => {
-    if (open) { setSupplierId(suppliers[0]?.id || ''); setInvoiceNumber(`INV-${Date.now().toString().slice(-4)}`); setPurchaseDate(new Date().toISOString().slice(0, 10)); setItems([]); setPaidAmount(0); setNotes('') }
-  }, [open, suppliers])
+    if (open) { setSupplierId(suppliers[0]?.id || ''); setInvoiceNumber(`INV-${Date.now().toString().slice(-4)}`); setPurchaseDate(new Date().toISOString().slice(0, 10)); setItems([]); setNotes('') }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  React.useEffect(() => {
+    if (open && !supplierId && suppliers.length > 0) setSupplierId(suppliers[0].id)
+  }, [open, supplierId, suppliers])
 
   const supplier = suppliers.find((s) => s.id === supplierId)
-  const subtotal = items.reduce((s, i) => s + i.total, 0)
-  const grandTotal = subtotal
 
-  const addItem = () => setItems((arr) => [...arr, { materialType: 'GOLD_BAR', description: 'Raw Gold', purity: '22K', grossWeight: 10, netWeight: 10, rate: 7000, makingCharges: 0, tax: 0, total: 70000 }])
-  const updateItem = (i: number, patch: Partial<PurchaseItem>) => setItems((arr) => arr.map((it, idx) => {
-    if (idx !== i) return it
-    const updated = { ...it, ...patch }
-    updated.total = (updated.rate * (updated.netWeight || updated.grossWeight || 0)) + (updated.makingCharges || 0) + (updated.tax || 0)
-    return updated
-  }))
+  const addItem = () => setItems((arr) => [...arr, { materialType: 'GOLD_BAR', description: 'Raw Gold', purity: '24K', grossWeight: 0, netWeight: 0, rate: 0, makingCharges: 0, tax: 0, total: 0, touch: defaultTouchPercent('24K') }])
+  const updateItem = (i: number, patch: Partial<PurchaseItem>) => setItems((arr) => arr.map((it, idx) => idx === i ? { ...it, ...patch } : it))
   const removeItem = (i: number) => setItems((arr) => arr.filter((_, idx) => idx !== i))
 
-  const valid = !!supplier && items.length > 0 && items.every((i) => i.description.trim() && i.grossWeight > 0)
+  const totalGross = items.reduce((s, it) => s + (it.grossWeight || 0), 0)
+  const totalFine = items.reduce((s, it) => s + itemFine(it), 0)
+
+  const valid = !!supplier && items.length > 0 && items.every((i) => i.description.trim() && i.grossWeight > 0 && (i.touch ?? 0) > 0 && (i.touch ?? 0) <= 100)
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
       <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
-        <DialogHeader><DialogTitle>New Purchase</DialogTitle><DialogDescription>Record gold/material purchase from supplier</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>New Purchase</DialogTitle><DialogDescription>Recorded in grams: Gross Wt × Touch % = Fine Wt</DialogDescription></DialogHeader>
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1.5 sm:col-span-1"><Label>Supplier *</Label>
@@ -506,19 +529,25 @@ function NewPurchaseDialog({ open, onOpenChange, suppliers, currency, isSaving, 
             {items.length === 0 ? <p className="text-xs text-muted-foreground py-4 text-center bg-muted/30 rounded-md">No items added yet</p> : (
               <div className="space-y-2">
                 {items.map((it, i) => (
-                  <div key={i} className="grid grid-cols-12 gap-1 p-2 rounded-lg border border-border text-xs">
-                    <Select value={it.materialType} onValueChange={(v) => updateItem(i, { materialType: v as MaterialType })}>
-                      <SelectTrigger className="col-span-3 h-8"><SelectValue /></SelectTrigger>
-                      <SelectContent>{MATERIAL_OPTIONS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}</SelectContent>
-                    </Select>
-                    <Input className="col-span-4 h-8" placeholder="Description" value={it.description} onChange={(e) => updateItem(i, { description: e.target.value })} />
-                    <Input className="col-span-2 h-8" placeholder="Purity" value={it.purity} onChange={(e) => updateItem(i, { purity: e.target.value })} />
-                    <Input className="col-span-2 h-8" type="number" step="0.001" placeholder="Gross g" value={it.grossWeight || ''} onChange={(e) => updateItem(i, { grossWeight: parseFloat(e.target.value) || 0, netWeight: parseFloat(e.target.value) || 0 })} />
-                    <Input className="col-span-2 h-8" type="number" placeholder="Rate/g" value={it.rate || ''} onChange={(e) => updateItem(i, { rate: parseFloat(e.target.value) || 0 })} />
-                    <Input className="col-span-2 h-8" type="number" placeholder="Making" value={it.makingCharges || ''} onChange={(e) => updateItem(i, { makingCharges: parseFloat(e.target.value) || 0 })} />
-                    <div className="col-span-3 flex items-center justify-between">
-                      <span className="font-semibold tabular-nums">{formatCurrency(it.total, currency)}</span>
-                      <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => removeItem(i)}><Trash2 className="h-3 w-3" /></Button>
+                  <div key={i} className="p-2.5 rounded-lg border border-border space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Select value={it.materialType} onValueChange={(v) => updateItem(i, { materialType: v as MaterialType })}>
+                        <SelectTrigger className="h-8 w-36 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>{MATERIAL_OPTIONS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}</SelectContent>
+                      </Select>
+                      <Input className="h-8 flex-1 text-xs" placeholder="Description" value={it.description} onChange={(e) => updateItem(i, { description: e.target.value })} />
+                      <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={() => removeItem(i)}><Trash2 className="h-3 w-3" /></Button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      <GmField label="Gross Wt (g)">
+                        <Input className="h-8 px-2 tabular-nums" type="number" inputMode="decimal" step="0.001" min="0" placeholder="0" value={it.grossWeight || ''} onChange={(e) => { const v = parseFloat(e.target.value) || 0; updateItem(i, { grossWeight: v, netWeight: v }) }} />
+                      </GmField>
+                      <GmField label="Touch %">
+                        <Input className="h-8 px-2 tabular-nums" type="number" inputMode="decimal" step="0.01" min="0" max="100" placeholder="0" value={it.touch || ''} onChange={(e) => updateItem(i, { touch: parseFloat(e.target.value) || 0 })} />
+                      </GmField>
+                      <GmField label="Fine Wt (g)">
+                        <div className="h-8 px-2 flex items-center rounded-md bg-amber-500/10 text-sm font-semibold text-amber-700 dark:text-amber-400 tabular-nums">{itemFine(it).toFixed(3)}</div>
+                      </GmField>
                     </div>
                   </div>
                 ))}
@@ -526,21 +555,19 @@ function NewPurchaseDialog({ open, onOpenChange, suppliers, currency, isSaving, 
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5"><Label>Paid Amount (₹)</Label><Input type="number" value={paidAmount} onChange={(e) => setPaidAmount(parseFloat(e.target.value) || 0)} /></div>
-          </div>
+          <div className="space-y-1.5"><Label>Notes</Label><Input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" /></div>
 
           <div className="bg-muted/40 rounded-lg p-3 space-y-1 text-sm">
-            <div className="flex justify-between"><span className="text-muted-foreground">Subtotal</span><span className="font-medium">{formatCurrency(subtotal, currency)}</span></div>
-            <div className="flex justify-between border-t border-border pt-1"><span className="font-semibold">Grand Total</span><span className="text-lg font-bold text-primary">{formatCurrency(grandTotal, currency)}</span></div>
-            {grandTotal - paidAmount > 0 && <div className="flex justify-between text-rose-600 dark:text-rose-400"><span>Due</span><span className="font-medium">{formatCurrency(grandTotal - paidAmount, currency)}</span></div>}
+            <div className="flex justify-between"><span className="text-muted-foreground">Total Gross</span><span className="font-medium tabular-nums">{formatGrams(totalGross)}</span></div>
+            <div className="flex justify-between border-t border-border pt-1"><span className="font-semibold">Total Fine</span><span className="text-lg font-bold text-amber-600 dark:text-amber-400 tabular-nums">{formatGrams(totalFine)}</span></div>
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>Cancel</Button>
           <Button onClick={() => valid && onSave({
             supplierId, supplierName: supplier?.name ?? '', invoiceNumber, purchaseDate,
-            items, subtotal, totalTax: 0, grandTotal, paidAmount, notes,
+            items: items.map((it) => ({ ...it, purity: `${Number((it.touch ?? 0).toFixed(2))}%`, rate: 0, makingCharges: 0, tax: 0 })),
+            paidAmount: 0, notes,
           })} disabled={!valid || isSaving}>
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
             Create Purchase
@@ -549,4 +576,21 @@ function NewPurchaseDialog({ open, onOpenChange, suppliers, currency, isSaving, 
       </DialogContent>
     </Dialog>
   )
+}
+
+function GmField({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="space-y-1 min-w-0"><p className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>{children}</div>
+}
+
+/** Fine weight of a purchase line: stored value, else net × touch (same integer math as the server). */
+function itemFine(it: PurchaseItem): number {
+  if (it.fineWeight != null) return it.fineWeight
+  const touch = it.touch ?? defaultTouchPercent(it.purity)
+  return Number(fineWeightMg(BigInt(Math.round((it.netWeight || it.grossWeight || 0) * 1000)), percentToBps(touch), 0)) / 1000
+}
+function purchaseFine(p: Purchase): number {
+  return p.items.reduce((s, it) => s + itemFine(it), 0)
+}
+function purchaseGross(p: Purchase): number {
+  return p.items.reduce((s, it) => s + (it.grossWeight || 0), 0)
 }
