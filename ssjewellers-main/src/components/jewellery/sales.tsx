@@ -29,6 +29,7 @@ import {
   useCancelSale,
   useRecordPayment,
   useCustomers,
+  useCreateCustomer,
   useProducts,
   useSettings,
   useAuthMe,
@@ -56,7 +57,7 @@ export function SalesView() {
     limit: PAGE_SIZE,
   })
 
-  const { data: customersData } = useCustomers()
+  const { data: customersData, isLoading: loadingCustomers, error: customersError } = useCustomers()
   const { data: productsData } = useProducts({ inStock: true })
   const { data: settingsData } = useSettings()
   const { data: authData } = useAuthMe()
@@ -389,6 +390,8 @@ export function SalesView() {
         open={newOpen}
         onOpenChange={setNewOpen}
         customers={customers}
+        customersLoading={loadingCustomers}
+        customersError={customersError ? (customersError as Error).message : null}
         products={products}
         currency={currency}
         defaultGoldRate={defaultGoldRate}
@@ -470,10 +473,12 @@ function NumInput({ value, onValueChange, className, ...rest }: Omit<React.Compo
   )
 }
 
-function NewBillDialog({ open, onOpenChange, customers, products, currency, defaultGoldRate, isSaving, onSave }: {
+function NewBillDialog({ open, onOpenChange, customers, customersLoading, customersError, products, currency, defaultGoldRate, isSaving, onSave }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   customers: Customer[]
+  customersLoading: boolean
+  customersError: string | null
   products: Product[]
   currency: string
   defaultGoldRate: number
@@ -488,19 +493,42 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, defa
   const [amountPaid, setAmountPaid] = React.useState(0)
   const [status, setStatus] = React.useState<Sale['status']>('PAID')
 
+  const [addingCustomer, setAddingCustomer] = React.useState(false)
+  const createCustomer = useCreateCustomer()
+
+  // Reset the form only when the dialog opens — not whenever the customer list refetches
+  // (that used to wipe a half-filled bill).
   React.useEffect(() => {
     if (open) {
-      setCustomerId(customers[0]?.id || '')
+      setCustomerId('')
       setItems([])
       setGoldRate(defaultGoldRate)
       setOldGoldAdj(0)
       setPaymentMode('CASH')
       setAmountPaid(0)
       setStatus('PAID')
+      setAddingCustomer(false)
     }
-  }, [open, customers, defaultGoldRate])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  // Pick the first customer once the list has loaded, if none is chosen yet
+  React.useEffect(() => {
+    if (open && !customerId && customers.length > 0) setCustomerId(customers[0].id)
+  }, [open, customerId, customers])
 
   const customer = customers.find((c) => c.id === customerId)
+
+  const handleQuickAddCustomer = async (data: { name: string; phone: string; address: string }) => {
+    try {
+      const res = await createCustomer.mutateAsync({ name: data.name, phone: data.phone, address: data.address || null })
+      if (res.customer?.id) setCustomerId(res.customer.id)
+      setAddingCustomer(false)
+      toast.success(`Customer ${data.name} added`)
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to add customer')
+    }
+  }
 
   const addItem = (productId: string) => {
     const p = products.find((x) => x.id === productId)
@@ -586,19 +614,36 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, defa
         </DialogHeader>
         <div className="space-y-4 py-2">
           <div className="space-y-2">
-            <Label className="text-xs uppercase tracking-wide text-muted-foreground">Customer *</Label>
-            {customers.length > 0 ? (
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs uppercase tracking-wide text-muted-foreground">Customer *</Label>
+              {!addingCustomer && (
+                <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setAddingCustomer(true)}>
+                  <Plus className="h-3.5 w-3.5 mr-1" />New customer
+                </Button>
+              )}
+            </div>
+            {addingCustomer ? (
+              <QuickCustomerForm
+                isSaving={createCustomer.isPending}
+                onCancel={() => setAddingCustomer(false)}
+                onSave={handleQuickAddCustomer}
+              />
+            ) : customersLoading ? (
+              <p className="text-xs text-muted-foreground flex items-center gap-1.5 py-2"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading customers…</p>
+            ) : customersError ? (
+              <p className="text-xs text-rose-500 bg-rose-500/10 rounded-md p-2">Couldn&apos;t load customers: {customersError}</p>
+            ) : customers.length > 0 ? (
               <Select value={customerId} onValueChange={setCustomerId}>
                 <SelectTrigger><SelectValue placeholder="Select customer" /></SelectTrigger>
                 <SelectContent>{customers.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} · {c.phone}</SelectItem>)}</SelectContent>
               </Select>
             ) : (
-              <p className="text-xs text-rose-500">No customers found. Please add a customer first.</p>
+              <p className="text-xs text-muted-foreground bg-muted/30 rounded-md p-2">No customers saved yet. Click <span className="font-medium">New customer</span> to add one.</p>
             )}
-            {customer && (
+            {!addingCustomer && customer && (
               <div className="bg-muted/40 rounded-lg p-2 text-xs">
                 <p className="font-medium">{customer.name}</p>
-                <p className="text-muted-foreground">{customer.phone} · {customer.address ?? customer.city}</p>
+                <p className="text-muted-foreground">{[customer.phone, customer.address || customer.city].filter(Boolean).join(' · ')}</p>
                 {customer.gstin && <p className="text-muted-foreground">GSTIN: {customer.gstin}</p>}
               </div>
             )}
@@ -633,7 +678,7 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, defa
                         <p className="text-sm font-semibold tabular-nums text-right">{formatCurrency(line ? Number(line.subtotalPaise) / 100 : 0, currency)}</p>
                         <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={() => removeItem(idx)}><X className="h-3.5 w-3.5" /></Button>
                       </div>
-                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                      <div className="grid grid-cols-3 gap-2">
                         <Field label="Net Wt (g)">
                           <NumInput value={it.netWeight} onValueChange={(v) => updateItem(idx, { netWeight: v })} step="0.001" min="0" className="h-8 px-2 tabular-nums" />
                         </Field>
@@ -724,6 +769,34 @@ function NewBillDialog({ open, onOpenChange, customers, products, currency, defa
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function QuickCustomerForm({ isSaving, onCancel, onSave }: {
+  isSaving: boolean
+  onCancel: () => void
+  onSave: (data: { name: string; phone: string; address: string }) => void
+}) {
+  const [name, setName] = React.useState('')
+  const [phone, setPhone] = React.useState('')
+  const [address, setAddress] = React.useState('')
+  const digits = phone.replace(/\D/g, '')
+  const valid = name.trim().length > 0 && digits.length >= 10
+  return (
+    <div className="border border-border rounded-lg p-3 space-y-2 bg-muted/20">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="space-y-1"><Label className="text-xs">Name *</Label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Customer name" autoFocus /></div>
+        <div className="space-y-1"><Label className="text-xs">Phone *</Label><Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="10-digit mobile" inputMode="tel" /></div>
+      </div>
+      <div className="space-y-1"><Label className="text-xs">Address</Label><Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Optional" /></div>
+      {phone && digits.length < 10 && <p className="text-[11px] text-rose-500">Phone needs at least 10 digits.</p>}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" size="sm" onClick={onCancel} disabled={isSaving}>Cancel</Button>
+        <Button type="button" size="sm" onClick={() => valid && onSave({ name: name.trim(), phone: phone.trim(), address: address.trim() })} disabled={!valid || isSaving}>
+          {isSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" /> : null}Save customer
+        </Button>
+      </div>
+    </div>
   )
 }
 
