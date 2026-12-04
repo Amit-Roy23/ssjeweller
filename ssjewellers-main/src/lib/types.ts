@@ -326,6 +326,12 @@ export interface SaleItem {
   gstAmount: number
   total: number
   quantity: number
+  /** Touch / purity % (e.g. 92). Set on fine-weight lines. */
+  touch?: number
+  /** Wastage % added to touch (e.g. 3). */
+  wastage?: number
+  /** Fine weight in grams = netWeight × (touch + wastage) / 100. */
+  fineWeight?: number
 }
 
 export interface Sale {

@@ -522,6 +522,9 @@ model SaleItem {
   gstAmountPaise    BigInt     @default(0)
   totalPaise        BigInt
   quantity          Int        @default(1)
+  touchBps          Int?       // Touch / purity, 9200 = 92% (null = legacy rate-per-gram line)
+  wastageBps        Int?       // Wastage added to touch, 300 = 3%
+  fineWeightMg      BigInt?    // netWeightMg × (touch + wastage)
   createdAt         DateTime   @default(now())
 
   @@index([saleId])

@@ -5,6 +5,7 @@ import { db } from '@/lib/db'
 import { requirePermission } from '@/lib/auth/guards'
 import { SalesService } from '@/lib/services/sales.service'
 import { jsonResponse, errorResponse } from '@/lib/api-helpers'
+import { MAX_TOUCH_BPS, MAX_WASTAGE_BPS } from '@/lib/fine-gold'
 
 const saleItemSchema = z.object({
   productId: z.string().optional().nullable(),
@@ -23,6 +24,8 @@ const saleItemSchema = z.object({
   discountPaise: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v ? BigInt(v) : 0n)),
   gstRateBps: z.number().default(300),
   quantity: z.number().int().positive().default(1),
+  touchBps: z.number().int().min(1).max(MAX_TOUCH_BPS).optional().nullable(),
+  wastageBps: z.number().int().min(0).max(MAX_WASTAGE_BPS).optional().nullable(),
 })
 
 const createSaleSchema = z.object({
