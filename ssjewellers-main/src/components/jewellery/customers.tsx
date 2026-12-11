@@ -50,6 +50,7 @@ export function CustomersView() {
     totalPurchase: Number(c.totalPurchasePaise || 0) / 100,
     totalPaid: Number(c.totalPaidPaise || 0) / 100,
     totalDue: Number(c.totalDuePaise || 0) / 100,
+    fineBalance: Number(c.fineBalanceMg || 0) / 1000,
     totalBills: Number(c.totalBills || 0),
     createdAt: c.createdAt,
   }))
@@ -72,7 +73,12 @@ export function CustomersView() {
         await updateCustomerMutation.mutateAsync({ id: editingId, data })
         toast.success('Customer updated successfully')
       } else {
-        const res = await createCustomerMutation.mutateAsync(data)
+        const { openingFine, openingDue, ...rest } = data
+        const res = await createCustomerMutation.mutateAsync({
+          ...rest,
+          openingFineMg: Math.round((parseFloat(String(openingFine ?? '')) || 0) * 1000),
+          openingDuePaise: Math.round((parseFloat(String(openingDue ?? '')) || 0) * 100),
+        })
         toast.success(`Customer ${res.customer?.name} created successfully`)
       }
       setDialogOpen(false)
@@ -183,12 +189,18 @@ export function CustomersView() {
                         <p className="text-[10px] text-muted-foreground">Total Purchase</p>
                         <p className="text-sm font-semibold">{formatCompact(c.totalPurchase, currency)}</p>
                       </div>
-                      {c.totalDue > 0 ? (
+                      {(c.fineBalance ?? 0) !== 0 && (
                         <div className="text-right">
-                          <p className="text-[10px] text-muted-foreground">Due</p>
-                          <p className="text-sm font-semibold text-rose-600 dark:text-rose-400">{formatCompact(c.totalDue, currency)}</p>
+                          <p className="text-[10px] text-muted-foreground">Bal Weight</p>
+                          <p className={`text-sm font-semibold tabular-nums ${(c.fineBalance ?? 0) > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{(c.fineBalance ?? 0).toFixed(3)} g</p>
                         </div>
-                      ) : (
+                      )}
+                      {c.totalDue !== 0 ? (
+                        <div className="text-right">
+                          <p className="text-[10px] text-muted-foreground">Bal Amount</p>
+                          <p className={`text-sm font-semibold ${c.totalDue > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{formatCompact(c.totalDue, currency)}</p>
+                        </div>
+                      ) : (c.fineBalance ?? 0) === 0 && (
                         <Badge variant="secondary" className="text-[10px]"><ShoppingBag className="h-2.5 w-2.5 mr-1" />{c.totalBills} bills</Badge>
                       )}
                     </div>
@@ -203,7 +215,7 @@ export function CustomersView() {
       <CustomerDialog open={dialogOpen} onOpenChange={setDialogOpen} editing={editing} onSave={handleSave} isSaving={isSaving} />
 
       <Dialog open={!!viewCustomerId} onOpenChange={(o) => !o && setViewCustomerId(null)}>
-        <DialogContent className="max-w-xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
           {viewC && (() => {
             const customerSales = sales.filter((s) => s.customerId === viewC.id || s.customer?.id === viewC.id)
             const salesGram = customerSales.reduce((acc, s) => acc + (s.items || []).reduce((sum: number, it: any) => sum + (Number(it.netWeightMg || it.grossWeightMg || 0) / 1000) * (it.quantity || 1), 0), 0)
@@ -318,7 +330,7 @@ function CustomerDialog({ open, onOpenChange, editing, onSave, isSaving }: {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{editing ? 'Edit Customer' : 'Add Customer'}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-3 py-2">
           <div className="space-y-1.5 col-span-2"><Label>Name *</Label><Input value={form.name ?? ''} onChange={(e) => update({ name: e.target.value })} placeholder="e.g. Rahul Sharma" /></div>
@@ -331,6 +343,13 @@ function CustomerDialog({ open, onOpenChange, editing, onSave, isSaving }: {
           <div className="space-y-1.5"><Label>PAN</Label><Input value={form.pan ?? ''} onChange={(e) => update({ pan: e.target.value })} /></div>
           <div className="space-y-1.5"><Label>Date of Birth</Label><Input type="date" value={form.dateOfBirth ? form.dateOfBirth.slice(0, 10) : ''} onChange={(e) => update({ dateOfBirth: e.target.value })} /></div>
           <div className="space-y-1.5"><Label>Anniversary</Label><Input type="date" value={form.anniversary ? form.anniversary.slice(0, 10) : ''} onChange={(e) => update({ anniversary: e.target.value })} /></div>
+          {!editing && (
+            <>
+              <div className="col-span-2 pt-1 border-t border-border"><p className="text-xs font-medium">Opening balance (O/B) from old books</p><p className="text-[11px] text-muted-foreground">Positive = customer owes you. Use a minus sign (e.g. -1179.777) if you owe the customer.</p></div>
+              <div className="space-y-1.5"><Label>Fine Gold (g)</Label><Input inputMode="decimal" value={form.openingFine ?? ''} onChange={(e) => { const v = e.target.value; if (/^-?\d*(\.\d{0,3})?$/.test(v)) update({ openingFine: v as unknown as number }) }} placeholder="0.000" /></div>
+              <div className="space-y-1.5"><Label>Amount (₹)</Label><Input inputMode="decimal" value={form.openingDue ?? ''} onChange={(e) => { const v = e.target.value; if (/^-?\d*(\.\d{0,2})?$/.test(v)) update({ openingDue: v as unknown as number }) }} placeholder="0.00" /></div>
+            </>
+          )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

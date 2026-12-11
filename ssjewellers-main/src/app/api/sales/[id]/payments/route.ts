@@ -9,7 +9,7 @@ import { jsonResponse, errorResponse } from '@/lib/api-helpers'
 const goldPaymentSchema = z.object({
   weightMg: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
   touchBps: z.number().int().min(1).max(10000),
-  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).transform((v) => BigInt(v)),
+  ratePaisePerGram: z.union([z.number(), z.string(), z.bigint()]).optional().transform((v) => (v != null ? BigInt(v) : 0n)),
 })
 
 const paymentSchema = z.object({

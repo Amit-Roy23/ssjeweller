@@ -121,6 +121,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
   // Product stats
   const finishedStockValue = products.reduce((s, p) => s + p.costPrice * p.stock, 0)
   const finishedUnits = products.reduce((s, p) => s + p.stock, 0)
+  const finishedGrams = products.reduce((s, p) => s + p.netWeight * p.stock, 0)
   const lowStock = products.filter((p) => p.stock <= 2)
 
   // Work order stats
@@ -211,7 +212,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
             <p className="text-xs uppercase tracking-wide text-muted-foreground font-medium mb-2">Inventory</p>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <KpiCard title="Total Gold Stock" value={`${totalGoldGross.toFixed(1)}g`} subtitle={`Fine: ${totalFineGold.toFixed(1)}g · ${formatCompact(goldValue, currency)}`} icon={Coins} tone="primary" onClick={() => onNavigate('gold')} />
-              <KpiCard title="Finished Jewellery" value={`${finishedUnits} units`} subtitle={formatCompact(finishedStockValue, currency)} icon={Package} tone="info" onClick={() => onNavigate('products')} />
+              <KpiCard title="Finished Jewellery" value={formatGrams(finishedGrams)} subtitle={`${finishedUnits} pcs · ${formatCompact(finishedStockValue, currency)}`} icon={Package} tone="info" onClick={() => onNavigate('products')} />
               <KpiCard title="Total Customers" value={String(customers.length)} subtitle={`${sales.length} total bills`} icon={Users} tone="success" onClick={() => onNavigate('customers')} />
               <KpiCard title="Low Stock Items" value={String(lowStock.length)} subtitle={lowStock.length > 0 ? 'Needs attention' : 'All stocked'} icon={AlertTriangle} tone="warning" onClick={() => onNavigate('products')} />
             </div>

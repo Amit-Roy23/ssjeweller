@@ -453,7 +453,7 @@ function GoldStockDialog({ open, onOpenChange, editing, suppliers, defaultGoldRa
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editing ? `Edit ${editing.stockId}` : 'Add Gold / Raw Material'}</DialogTitle>
           <DialogDescription>{editing ? 'Update stock entry' : 'Record new gold or raw material received'}</DialogDescription>
@@ -544,7 +544,7 @@ function MovementDialog({ stock, onClose, onSave }: {
 
   return (
     <Dialog open onOpenChange={(o) => !o && !inFlight && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="sm:max-w-md">
         <DialogHeader><DialogTitle>Record Movement — {stock.stockId}</DialogTitle><DialogDescription>Track gold from one location to another</DialogDescription></DialogHeader>
         <div className="space-y-3 py-2">
           <div className="space-y-1.5"><Label>From Location</Label><Input value={from} onChange={(e) => setFrom(e.target.value)} /></div>

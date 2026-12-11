@@ -3,7 +3,7 @@
 import * as React from 'react'
 import {
   Plus, Search, Workflow as WorkflowIcon, Eye, Trash2, Hammer, Clock, CheckCircle2,
-  AlertTriangle, ChevronRight, ArrowRight, History, Filter, GitBranch, User, Weight, Loader2,
+  AlertTriangle, ChevronRight, ArrowRight, History, Filter, GitBranch, User, Weight, Loader2, RotateCcw, Pencil,
 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -39,12 +39,15 @@ import {
   useRecordQC,
   useRecordWastage,
   useCreateWorkflow,
+  useUpdateWorkflow,
+  useReworkWorkOrder,
   useDeleteWorkflow,
   useUsers,
   useAuthMe,
   useSettings,
 } from '@/lib/hooks/use-erp-queries'
 import { toast } from 'sonner'
+import { DecimalInput, enterToNextField } from './decimal-input'
 
 const PAGE_SIZE = 8
 
@@ -62,6 +65,8 @@ export function WorkflowView() {
   const recordWastageMutation = useRecordWastage()
   const createWorkflowMutation = useCreateWorkflow()
   const deleteWorkflowMutation = useDeleteWorkflow()
+  const updateWorkflowMutation = useUpdateWorkflow()
+  const reworkMutation = useReworkWorkOrder()
 
   const currentUser = authData?.user
   const isAdmin = currentUser?.role === 'ADMIN' || currentUser?.role === 'MANAGER'
@@ -149,7 +154,7 @@ export function WorkflowView() {
     const q = search.trim().toLowerCase()
     list = list.filter((w) => {
       const matchQ = !q || w.workId.toLowerCase().includes(q) || w.productName.toLowerCase().includes(q) || (w.customerName ?? '').toLowerCase().includes(q) || (w.productCode ?? '').toLowerCase().includes(q)
-      const matchS = statusFilter === 'ALL' || w.status === statusFilter
+      const matchS = statusFilter === 'ALL' || w.status === statusFilter || (statusFilter === 'APPROVED' && w.status === 'COMPLETED')
       const matchP = priorityFilter === 'ALL' || w.priority === priorityFilter
       const matchU = userFilter === 'ALL' || w.assignedTo === userFilter
       return matchQ && matchS && matchP && matchU
@@ -164,6 +169,7 @@ export function WorkflowView() {
     pending: workOrders.filter((w) => w.status === 'PENDING' || w.status === 'ASSIGNED').length,
     inProgress: workOrders.filter((w) => w.status === 'IN_PROGRESS').length,
     completed: workOrders.filter((w) => w.status === 'APPROVED' || w.status === 'COMPLETED').length,
+    rework: workOrders.filter((w) => w.status === 'REWORK_REQUIRED').length,
     overdue: workOrders.filter((w) => isOverdue(w.expectedCompletion) && w.status !== 'APPROVED' && w.status !== 'COMPLETED' && w.status !== 'CANCELLED').length,
   }), [workOrders])
 
@@ -194,7 +200,7 @@ export function WorkflowView() {
         assignedToId: data.assignedTo || null,
       }
       const res = await createOrderMutation.mutateAsync(payload)
-      toast.success(`Work order ${res.workOrder?.workId || 'created'} successfully`)
+      toast.success(`Work order ${res.workOrder?.workId ?? ''} created successfully`)
       setNewOpen(false)
     } catch (err: any) {
       toast.error(err.message || 'Failed to create work order')
@@ -247,6 +253,7 @@ export function WorkflowView() {
                   <SelectItem value="PENDING">Pending</SelectItem>
                   <SelectItem value="ASSIGNED">Assigned</SelectItem>
                   <SelectItem value="IN_PROGRESS">In Progress</SelectItem>
+                  <SelectItem value="REWORK_REQUIRED">Rework Required</SelectItem>
                   <SelectItem value="APPROVED">Completed</SelectItem>
                   <SelectItem value="CANCELLED">Cancelled</SelectItem>
                 </SelectContent>
@@ -286,7 +293,7 @@ export function WorkflowView() {
                             {overdueFlag && <Badge variant="destructive" className="text-[10px]">Overdue</Badge>}
                           </div>
                           <p className="text-sm font-medium mt-1">{w.productName}</p>
-                          <p className="text-[11px] text-muted-foreground">{w.grossWeight}g {w.purity} · {w.workflowName} · Due {formatDate(w.expectedCompletion)}</p>
+                          <p className="text-[11px] text-muted-foreground">{w.grossWeight.toFixed(3)} g {w.purity} · {w.workflowName} · Due {formatDate(w.expectedCompletion)}</p>
                           {currentStep && (
                             <div className="mt-2 text-xs flex items-center gap-1.5">
                               <span className="text-muted-foreground">Step {w.currentStepIndex + 1}/{w.steps.length}:</span>
@@ -336,6 +343,15 @@ export function WorkflowView() {
                 toast.error(err.message || 'Failed to create template')
               }
             }}
+            onUpdate={async (id, data) => {
+              try {
+                await updateWorkflowMutation.mutateAsync({ id, data })
+                toast.success('Workflow template updated (applies to new work orders)')
+              } catch (err: any) {
+                toast.error(err.message || 'Failed to update template')
+                throw err
+              }
+            }}
             onDelete={async (id) => {
               try {
                 await deleteWorkflowMutation.mutateAsync(id)
@@ -362,20 +378,23 @@ export function WorkflowView() {
         onClose={() => setViewOrderId(null)}
         isAdmin={isAdmin}
         currentUser={currentUser}
-        isSaving={updateStepMutation.isPending || recordWastageMutation.isPending}
+        users={rawUsers}
+        isSaving={updateStepMutation.isPending || reworkMutation.isPending}
+        onRework={async (orderId, toStepIndex, reason) => {
+          try {
+            await reworkMutation.mutateAsync({ orderId, toStepIndex, reason })
+            toast.success('Sent back for rework')
+          } catch (err: any) {
+            toast.error(err.message || 'Failed to send for rework')
+            throw err
+          }
+        }}
         onStepUpdate={async (orderId, stepData) => {
           try {
             await updateStepMutation.mutateAsync({ orderId, data: stepData })
             toast.success('Step updated successfully')
           } catch (err: any) {
             toast.error(err.message || 'Failed to update step')
-          }
-        }}
-        onRecordWastage={async (data) => {
-          try {
-            await recordWastageMutation.mutateAsync(data)
-          } catch {
-            // Handled
           }
         }}
       />
@@ -403,13 +422,15 @@ export function WorkflowView() {
   )
 }
 
-function WorkflowTemplates({ workflows, users, onCreate, onDelete }: {
+function WorkflowTemplates({ workflows, users, onCreate, onUpdate, onDelete }: {
   workflows: Workflow[]
   users: any[]
   onCreate: (data: any) => Promise<void>
+  onUpdate: (id: string, data: any) => Promise<void>
   onDelete: (id: string) => Promise<void>
 }) {
   const [newOpen, setNewOpen] = React.useState(false)
+  const [editing, setEditing] = React.useState<Workflow | null>(null)
 
   return (
     <div className="space-y-3">
@@ -436,9 +457,14 @@ function WorkflowTemplates({ workflows, users, onCreate, onDelete }: {
                   ))}
                 </div>
               </div>
-              <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => onDelete(wf.id)}>
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
+              <div className="flex flex-col gap-1 shrink-0">
+                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => setEditing(wf)} aria-label="Edit template">
+                  <Pencil className="h-3.5 w-3.5" />
+                </Button>
+                <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => onDelete(wf.id)} aria-label="Delete template">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -448,22 +474,51 @@ function WorkflowTemplates({ workflows, users, onCreate, onDelete }: {
         await onCreate(data)
         setNewOpen(false)
       }} />
+      <NewWorkflowDialog open={!!editing} editing={editing} onOpenChange={(o) => !o && setEditing(null)} users={users} onSave={async (data) => {
+        if (!editing) return
+        await onUpdate(editing.id, data)
+        setEditing(null)
+      }} />
     </div>
   )
 }
 
-function NewWorkflowDialog({ open, onOpenChange, users, onSave }: {
+const DEFAULT_STEPS = [
+  'Gold Issue', 'Melting', 'Shaping', 'Design & Cutting', 'Handover', 'Soldering',
+  'Polishing', 'Stone Setting', 'Finishing', 'Quality Check',
+]
+
+function NewWorkflowDialog({ open, onOpenChange, users, onSave, editing }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   users: any[]
   onSave: (data: any) => Promise<void>
+  editing?: Workflow | null
 }) {
   const [name, setName] = React.useState('')
   const [description, setDescription] = React.useState('')
-  const [steps, setSteps] = React.useState<{ name: string; defaultUserId?: string; estimatedHours?: number }[]>([
-    { name: 'Gold Issue' }, { name: 'Melting' }, { name: 'Shaping' }, { name: 'Quality Check' },
-  ])
+  const [steps, setSteps] = React.useState<{ name: string; defaultUserId?: string; estimatedHours?: number }[]>(DEFAULT_STEPS.map((n) => ({ name: n })))
   const [inFlight, setInFlight] = React.useState(false)
+
+  React.useEffect(() => {
+    if (!open) return
+    if (editing) {
+      setName(editing.name)
+      setDescription(editing.description ?? '')
+      setSteps(editing.steps.map((st) => ({ name: st.name, defaultUserId: st.defaultUserId, estimatedHours: st.estimatedHours })))
+    } else {
+      setName(''); setDescription(''); setSteps(DEFAULT_STEPS.map((n) => ({ name: n })))
+    }
+  }, [open, editing])
+
+  const moveStep = (i: number, dir: -1 | 1) => setSteps((arr) => {
+    const j = i + dir
+    if (j < 0 || j >= arr.length) return arr
+    const copy = [...arr]
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+    return copy
+  })
+  const insertStepAfter = (i: number) => setSteps((arr) => [...arr.slice(0, i + 1), { name: '' }, ...arr.slice(i + 1)])
 
   const addStep = () => setSteps((s) => [...s, { name: '' }])
   const removeStep = (i: number) => setSteps((s) => s.filter((_, idx) => idx !== i))
@@ -493,10 +548,10 @@ function NewWorkflowDialog({ open, onOpenChange, users, onSave }: {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !inFlight && onOpenChange(o)}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>New Workflow Template</DialogTitle>
-          <DialogDescription>Define a reusable production workflow</DialogDescription>
+          <DialogTitle>{editing ? 'Edit Workflow Template' : 'New Workflow Template'}</DialogTitle>
+          <DialogDescription>{editing ? 'Changes apply to new work orders; existing orders keep their steps.' : 'Define a reusable production workflow'}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
           <div className="space-y-1.5">
@@ -524,7 +579,12 @@ function NewWorkflowDialog({ open, onOpenChange, users, onSave }: {
                       {users.filter((u) => u.active !== false).map((u) => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  <Input type="number" placeholder="hrs" className="w-16 h-8" value={s.estimatedHours ?? ''} onChange={(e) => updateStep(i, { estimatedHours: e.target.value ? parseInt(e.target.value) : undefined })} />
+                  <DecimalInput decimals={0} placeholder="hrs" className="w-14 h-8" value={s.estimatedHours ?? 0} onValueChange={(v) => updateStep(i, { estimatedHours: v || undefined })} />
+                  <div className="flex flex-col">
+                    <button type="button" className="text-[10px] leading-none px-1 text-muted-foreground hover:text-foreground disabled:opacity-30" onClick={() => moveStep(i, -1)} disabled={i === 0} aria-label="Move up">▲</button>
+                    <button type="button" className="text-[10px] leading-none px-1 text-muted-foreground hover:text-foreground disabled:opacity-30" onClick={() => moveStep(i, 1)} disabled={i === steps.length - 1} aria-label="Move down">▼</button>
+                  </div>
+                  <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0" onClick={() => insertStepAfter(i)} aria-label="Insert step after"><Plus className="h-3 w-3" /></Button>
                   <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 text-destructive" onClick={() => removeStep(i)} disabled={steps.length <= 1}>
                     <Trash2 className="h-3 w-3" />
                   </Button>
@@ -537,7 +597,7 @@ function NewWorkflowDialog({ open, onOpenChange, users, onSave }: {
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={inFlight}>Cancel</Button>
           <Button onClick={handleCreate} disabled={!valid || inFlight}>
             {inFlight ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
-            Create Template
+            {editing ? 'Save Template' : 'Create Template'}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -571,7 +631,11 @@ function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, on
       setGrossWeight(0); setPurity('22K'); setMetal('GOLD'); setPriority('NORMAL'); setAssignedTo('')
       setExpectedCompletion(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)); setNotes('')
     }
-  }, [open, workflows])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+  React.useEffect(() => {
+    if (open && !workflowId && workflows.length > 0) setWorkflowId(workflows[0].id)
+  }, [open, workflowId, workflows])
 
   const wf = workflows.find((w) => w.id === workflowId)
   const valid = productName.trim().length > 0 && grossWeight > 0 && !!wf
@@ -595,15 +659,16 @@ function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, on
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>New Work Order</DialogTitle>
           <DialogDescription>Create a production work order</DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2" onKeyDownCapture={enterToNextField}>
+          <p className="sm:col-span-2 text-[11px] text-muted-foreground -mt-1">Tip: press Enter to go to the next field.</p>
           <div className="space-y-1.5 sm:col-span-2">
             <Label>Product Name *</Label>
-            <Input value={productName} onChange={(e) => setProductName(e.target.value)} placeholder="e.g. Gold Ring — 22K" />
+            <Input autoFocus value={productName} onChange={(e) => setProductName(e.target.value)} placeholder="e.g. Gold Ring — 22K" />
           </div>
           <div className="space-y-1.5">
             <Label>Product Code</Label>
@@ -624,7 +689,7 @@ function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, on
           </div>
           <div className="space-y-1.5">
             <Label>Gross Weight (g) *</Label>
-            <Input type="number" step="0.001" value={grossWeight} onChange={(e) => setGrossWeight(parseFloat(e.target.value) || 0)} />
+            <DecimalInput value={grossWeight} onValueChange={setGrossWeight} decimals={3} placeholder="0.000" className="tabular-nums" />
           </div>
           <div className="space-y-1.5">
             <Label>Purity</Label>
@@ -668,75 +733,62 @@ function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, on
           </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label>Notes</Label>
-            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any special instructions" rows={2} />
+            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any special instructions (Shift+Enter for a new line)" rows={2} />
           </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>Cancel</Button>
-          <Button onClick={submit} disabled={!valid || isSaving}>
+          <div className="sm:col-span-2 flex justify-end gap-2 pt-1">
+            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>Cancel</Button>
+            <Button data-enter-submit onClick={submit} disabled={!valid || isSaving}>
             {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
             Create Work Order
-          </Button>
-        </DialogFooter>
+            </Button>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   )
 }
 
-function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onStepUpdate, onRecordWastage }: {
+function WorkOrderDetail({ order, onClose, isAdmin, currentUser, users, isSaving, onStepUpdate, onRework }: {
   order: WorkOrder | null
   onClose: () => void
   isAdmin: boolean
   currentUser: any
+  users: any[]
   isSaving: boolean
   onStepUpdate: (orderId: string, data: any) => Promise<void>
-  onRecordWastage: (data: any) => Promise<void>
+  onRework: (orderId: string, toStepIndex: number, reason: string) => Promise<void>
 }) {
   const [activeTab, setActiveTab] = React.useState<'steps' | 'history'>('steps')
+  const [reworkOpen, setReworkOpen] = React.useState(false)
 
   if (!order) return null
 
+  const isFinished = order.status === 'COMPLETED' || order.status === 'APPROVED'
+  const isCancelled = order.status === 'CANCELLED'
   const currentStep = order.steps[order.currentStepIndex]
   const isMyStep = currentStep?.assignedTo === currentUser?.id
-  const canAct = isAdmin || isMyStep
+  const canAct = (isAdmin || isMyStep) && !isCancelled
 
-  const advanceStep = async (stepIdx: number, outputWeight?: number, remarks?: string) => {
-    const step = order.steps[stepIdx]
-    const inputWeight = step.inputWeight ?? order.grossWeight
-    const out = outputWeight ?? inputWeight
-    const wastage = inputWeight - out
+  // Weight the current step starts with: what the previous step handed over, else the order's weight
+  const carriedWeight = (idx: number) => order.steps[idx]?.inputWeight ?? order.steps[idx - 1]?.outputWeight ?? order.netWeight ?? order.grossWeight
 
-    await onStepUpdate(order.id, {
+  const startStep = (stepIdx: number) => onStepUpdate(order.id, { stepIndex: stepIdx, status: 'IN_PROGRESS' })
+  const completeStep = (stepIdx: number, outputWeight: number, remarks?: string) =>
+    onStepUpdate(order.id, {
       stepIndex: stepIdx,
       status: 'COMPLETED',
-      outputWeightMg: Math.round(out * 1000),
-      wastageMg: Math.round(Math.max(0, wastage) * 1000),
-      remarks: remarks || step.remarks,
+      outputWeightMg: Math.round(outputWeight * 1000),
+      remarks: remarks || undefined,
     })
-
-    if (wastage > 0) {
-      await onRecordWastage({
-        workOrderId: order.id,
-        stepName: step.stepName,
-        inputWeightMg: Math.round(inputWeight * 1000),
-        outputWeightMg: Math.round(out * 1000),
-      })
-    }
-  }
-
-  const startStep = async (stepIdx: number) => {
-    const step = order.steps[stepIdx]
-    await onStepUpdate(order.id, {
-      stepIndex: stepIdx,
-      status: 'IN_PROGRESS',
-      inputWeightMg: Math.round((step.inputWeight ?? order.grossWeight) * 1000),
-    })
-  }
+  const assignStep = (stepIdx: number, userId: string) =>
+    onStepUpdate(order.id, { stepIndex: stepIdx, status: order.steps[stepIdx].status, assignedToId: userId })
 
   const priorityOpt = PRIORITY_OPTIONS.find((p) => p.value === order.priority)
   const completedSteps = order.steps.filter((s) => s.status === 'COMPLETED' || s.status === 'APPROVED' || s.status === 'SKIPPED').length
   const progress = Math.round((completedSteps / Math.max(1, order.steps.length)) * 100)
-  const overdueFlag = isOverdue(order.expectedCompletion) && order.status !== 'APPROVED' && order.status !== 'COMPLETED' && order.status !== 'CANCELLED'
+  const overdueFlag = isOverdue(order.expectedCompletion) && !isFinished && !isCancelled
+  const totalWastage = order.steps.reduce((s, st) => s + (st.wastage ?? 0), 0)
+  const lastReached = isFinished ? order.steps.length - 1 : order.currentStepIndex
 
   return (
     <Sheet open={!!order} onOpenChange={(o) => !o && onClose()}>
@@ -749,7 +801,7 @@ function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onSte
             {overdueFlag && <Badge variant="destructive" className="text-[10px]">Overdue</Badge>}
           </SheetTitle>
           <SheetDescription className="text-left">
-            {order.productName} · {order.grossWeight}g {order.purity} · Due {formatDate(order.expectedCompletion)}
+            {order.productName} · {order.grossWeight.toFixed(3)} g {order.purity} · Due {formatDate(order.expectedCompletion)}
           </SheetDescription>
         </SheetHeader>
 
@@ -763,28 +815,33 @@ function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onSte
           </div>
 
           <div className="grid grid-cols-2 gap-2 text-sm">
-            <div className="bg-muted/40 rounded-lg p-2">
-              <p className="text-[10px] text-muted-foreground">Product Code</p>
-              <p className="font-medium">{order.productCode ?? '-'}</p>
-            </div>
-            <div className="bg-muted/40 rounded-lg p-2">
-              <p className="text-[10px] text-muted-foreground">Customer</p>
-              <p className="font-medium">{order.customerName ?? 'Walk-in'}</p>
-            </div>
-            <div className="bg-muted/40 rounded-lg p-2">
-              <p className="text-[10px] text-muted-foreground">Workflow</p>
-              <p className="font-medium">{order.workflowName}</p>
-            </div>
-            <div className="bg-muted/40 rounded-lg p-2">
-              <p className="text-[10px] text-muted-foreground">Current Assignee</p>
-              <p className="font-medium">{order.assignedToName ?? 'Unassigned'}</p>
-            </div>
+            <InfoTile label="Product Code" value={order.productCode ?? '-'} />
+            <InfoTile label="Customer" value={order.customerName ?? 'Walk-in'} />
+            <InfoTile label="Current Weight" value={`${(order.netWeight ?? order.grossWeight).toFixed(3)} g`} />
+            <InfoTile label="Total Wastage" value={`${totalWastage.toFixed(3)} g`} />
+            <InfoTile label="Workflow" value={order.workflowName} />
+            <InfoTile label="Current Assignee" value={isFinished ? '—' : (currentStep?.assignedToName ?? 'Unassigned')} />
           </div>
 
           {order.notes && (
             <div className="bg-amber-500/10 text-amber-900 dark:text-amber-200 rounded-lg p-2 text-xs">
               <p className="font-semibold">Notes</p>
               <p>{order.notes}</p>
+            </div>
+          )}
+
+          {order.status === 'REWORK_REQUIRED' && currentStep && (
+            <div className="bg-rose-500/10 text-rose-800 dark:text-rose-300 rounded-lg p-2 text-xs flex items-start gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+              <p>Rework: start again from <span className="font-semibold">step {order.currentStepIndex + 1} — {currentStep.stepName}</span>.{currentStep.remarks ? ` ${currentStep.remarks}` : ''}</p>
+            </div>
+          )}
+
+          {isAdmin && !isCancelled && (
+            <div className="flex justify-end">
+              <Button variant="outline" size="sm" className="h-8 text-xs text-rose-600 dark:text-rose-400" onClick={() => setReworkOpen(true)} disabled={isSaving}>
+                <RotateCcw className="h-3.5 w-3.5 mr-1" /> Send for Rework
+              </Button>
             </div>
           )}
 
@@ -796,20 +853,23 @@ function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onSte
 
             <TabsContent value="steps" className="space-y-2 mt-3">
               {order.steps.map((step, idx) => {
-                const isCurrent = idx === order.currentStepIndex && order.status !== 'APPROVED'
+                const isCurrent = idx === order.currentStepIndex && !isFinished && !isCancelled
                 const isCompleted = step.status === 'COMPLETED' || step.status === 'APPROVED' || step.status === 'SKIPPED'
                 return (
                   <StepCard
-                    key={idx}
+                    key={step.stepId ?? idx}
                     step={step}
                     index={idx}
                     isCurrent={isCurrent}
                     isCompleted={isCompleted}
                     canAct={canAct && isCurrent}
-                    grossWeight={order.grossWeight}
+                    canAssign={isAdmin && isCurrent}
+                    users={users}
+                    carriedWeight={carriedWeight(idx)}
                     isSaving={isSaving}
                     onStart={() => startStep(idx)}
-                    onComplete={(out, remarks) => advanceStep(idx, out, remarks)}
+                    onComplete={(out, remarks) => completeStep(idx, out, remarks)}
+                    onAssign={(userId) => assignStep(idx, userId)}
                   />
                 )
               })}
@@ -817,11 +877,11 @@ function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onSte
 
             <TabsContent value="history" className="mt-3">
               <div className="space-y-2">
-                {[...order.history].reverse().map((h) => (
+                {[...order.history].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).map((h) => (
                   <div key={h.id} className="flex items-start gap-3 p-2 border-l-2 border-primary/30 bg-muted/30 rounded-r-lg">
                     <History className="h-3.5 w-3.5 text-primary mt-0.5 shrink-0" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium">{h.action}</p>
+                      <p className="text-sm font-medium">{h.action.replace(/_/g, ' ')}</p>
                       {h.details && <p className="text-xs text-muted-foreground">{h.details}</p>}
                       <p className="text-[10px] text-muted-foreground mt-0.5">{h.userName} · {formatDateTime(h.timestamp)}</p>
                     </div>
@@ -831,27 +891,100 @@ function WorkOrderDetail({ order, onClose, isAdmin, currentUser, isSaving, onSte
             </TabsContent>
           </Tabs>
         </div>
+
+        <ReworkDialog
+          open={reworkOpen}
+          onOpenChange={setReworkOpen}
+          steps={order.steps.slice(0, lastReached + 1).map((s) => s.stepName)}
+          defaultIndex={Math.max(0, isFinished ? lastReached : order.currentStepIndex - 1)}
+          isSaving={isSaving}
+          onConfirm={async (toIdx, reason) => {
+            await onRework(order.id, toIdx, reason)
+            setReworkOpen(false)
+          }}
+        />
       </SheetContent>
     </Sheet>
   )
 }
 
-function StepCard({ step, index, isCurrent, isCompleted, canAct, grossWeight, isSaving, onStart, onComplete }: {
+function InfoTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-muted/40 rounded-lg p-2">
+      <p className="text-[10px] text-muted-foreground">{label}</p>
+      <p className="font-medium tabular-nums">{value}</p>
+    </div>
+  )
+}
+
+function ReworkDialog({ open, onOpenChange, steps, defaultIndex, isSaving, onConfirm }: {
+  open: boolean
+  onOpenChange: (o: boolean) => void
+  steps: string[]
+  defaultIndex: number
+  isSaving: boolean
+  onConfirm: (toStepIndex: number, reason: string) => Promise<void>
+}) {
+  const [toIdx, setToIdx] = React.useState(String(defaultIndex))
+  const [reason, setReason] = React.useState('')
+  React.useEffect(() => {
+    if (open) { setToIdx(String(defaultIndex)); setReason('') }
+  }, [open, defaultIndex])
+  return (
+    <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Send for Rework</DialogTitle>
+          <DialogDescription>The chosen step starts again with the piece&apos;s current weight. Every step after it is reset.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 py-2">
+          <div className="space-y-1.5">
+            <Label>Send back to step</Label>
+            <Select value={toIdx} onValueChange={setToIdx}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>{steps.map((n, i) => <SelectItem key={i} value={String(i)}>{i + 1}. {n}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Reason *</Label>
+            <Textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Solder joint weak, redo" rows={2} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>Cancel</Button>
+          <Button variant="destructive" onClick={() => reason.trim() && onConfirm(Number(toIdx), reason.trim())} disabled={!reason.trim() || isSaving}>
+            {isSaving ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : <RotateCcw className="h-4 w-4 mr-1.5" />}
+            Send for Rework
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function StepCard({ step, index, isCurrent, isCompleted, canAct, canAssign, users, carriedWeight, isSaving, onStart, onComplete, onAssign }: {
   step: WorkOrder['steps'][0]
   index: number
   isCurrent: boolean
   isCompleted: boolean
   canAct: boolean
-  grossWeight: number
+  canAssign: boolean
+  users: any[]
+  carriedWeight: number
   isSaving: boolean
   onStart: () => void
-  onComplete: (outputWeight?: number, remarks?: string) => void
+  onComplete: (outputWeight: number, remarks?: string) => void
+  onAssign: (userId: string) => void
 }) {
+  const inputWeight = step.inputWeight ?? carriedWeight
   const [showComplete, setShowComplete] = React.useState(false)
-  const [outputWeight, setOutputWeight] = React.useState(step.inputWeight ?? grossWeight)
+  const [outputWeight, setOutputWeight] = React.useState(inputWeight)
   const [remarks, setRemarks] = React.useState('')
 
-  const wastage = (step.inputWeight ?? grossWeight) - outputWeight
+  const openComplete = () => { setOutputWeight(inputWeight); setRemarks(''); setShowComplete(true) }
+  const wastage = inputWeight - outputWeight
+  const tooHeavy = outputWeight > inputWeight + 1e-9
+  const readyToStart = isCurrent && (step.status === 'ASSIGNED' || step.status === 'PENDING' || step.status === 'REWORK_REQUIRED')
 
   return (
     <div className={`rounded-lg border p-3 ${isCurrent ? 'border-primary bg-primary/5' : isCompleted ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-border'}`}>
@@ -864,42 +997,53 @@ function StepCard({ step, index, isCurrent, isCompleted, canAct, grossWeight, is
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <p className="font-medium text-sm">{step.stepName}</p>
-            <StatusBadge status={step.status} />
+            <StatusBadge status={readyToStart && step.status !== 'PENDING' ? 'ASSIGNED' : step.status} />
           </div>
-          {step.assignedToName && <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1"><User className="h-2.5 w-2.5" />{step.assignedToName}</p>}
-          {(step.inputWeight || step.outputWeight) && (
-            <div className="flex items-center gap-3 mt-1 text-[11px] text-muted-foreground">
-              {step.inputWeight && <span className="flex items-center gap-1"><Weight className="h-2.5 w-2.5" />In: {step.inputWeight}g</span>}
-              {step.outputWeight && <span>Out: {step.outputWeight}g</span>}
-              {step.wastage ? <span className="text-rose-600 dark:text-rose-400">Waste: {step.wastage.toFixed(3)}g</span> : null}
+          {canAssign ? (
+            <div className="mt-1.5 max-w-[220px]">
+              <Select value={step.assignedTo ?? ''} onValueChange={onAssign} disabled={isSaving}>
+                <SelectTrigger className="h-7 text-xs"><SelectValue placeholder="Assign to…" /></SelectTrigger>
+                <SelectContent>{users.filter((u) => u.active !== false).map((u) => <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+          ) : step.assignedToName ? (
+            <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1"><User className="h-2.5 w-2.5" />{step.assignedToName}</p>
+          ) : null}
+          {(step.inputWeight != null || step.outputWeight != null) && (
+            <div className="flex items-center gap-3 mt-1 text-[11px] text-muted-foreground tabular-nums">
+              {step.inputWeight != null && <span className="flex items-center gap-1"><Weight className="h-2.5 w-2.5" />In: {step.inputWeight.toFixed(3)} g</span>}
+              {step.outputWeight != null && <span>Out: {step.outputWeight.toFixed(3)} g</span>}
+              {step.wastage ? <span className="text-rose-600 dark:text-rose-400">Waste: {step.wastage.toFixed(3)} g</span> : null}
             </div>
           )}
           {step.startedAt && <p className="text-[10px] text-muted-foreground mt-0.5">Started: {formatDateTime(step.startedAt)}</p>}
           {step.completedAt && <p className="text-[10px] text-muted-foreground">Completed: {formatDateTime(step.completedAt)}</p>}
           {step.remarks && <p className="text-[11px] text-muted-foreground mt-1 italic">&ldquo;{step.remarks}&rdquo;</p>}
 
-          {canAct && step.status === 'ASSIGNED' && (
+          {canAct && readyToStart && (
             <Button size="sm" className="mt-2 h-7 text-xs" onClick={onStart} disabled={isSaving}>
               {isSaving ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Hammer className="h-3 w-3 mr-1" />}
-              Start Work
+              Start Work · {inputWeight.toFixed(3)} g
             </Button>
           )}
           {canAct && step.status === 'IN_PROGRESS' && !showComplete && (
-            <Button size="sm" className="mt-2 h-7 text-xs" onClick={() => setShowComplete(true)} disabled={isSaving}>
-              {isSaving ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <CheckCircle2 className="h-3 w-3 mr-1" />}
+            <Button size="sm" className="mt-2 h-7 text-xs" onClick={openComplete} disabled={isSaving}>
+              <CheckCircle2 className="h-3 w-3 mr-1" />
               Complete Step
             </Button>
           )}
           {canAct && step.status === 'IN_PROGRESS' && showComplete && (
             <div className="mt-2 p-2 rounded-lg bg-background border border-border space-y-2">
               <div>
-                <Label className="text-xs">Input Weight: {step.inputWeight ?? grossWeight}g</Label>
-                <Input type="number" step="0.001" value={outputWeight} onChange={(e) => setOutputWeight(parseFloat(e.target.value) || 0)} className="h-8 mt-1" />
-                {wastage > 0 && <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">Wastage: {wastage.toFixed(3)}g</p>}
+                <Label className="text-xs">Output weight (g) — input was {inputWeight.toFixed(3)} g</Label>
+                <DecimalInput value={outputWeight} onValueChange={setOutputWeight} decimals={3} className="h-8 mt-1 tabular-nums" />
+                {tooHeavy
+                  ? <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">Output cannot be more than the input weight.</p>
+                  : wastage > 0 && <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5">Wastage: {wastage.toFixed(3)} g</p>}
               </div>
               <Input value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks (optional)" className="h-8 text-xs" />
               <div className="flex gap-1">
-                <Button size="sm" className="h-7 text-xs flex-1" onClick={() => onComplete(outputWeight, remarks)} disabled={isSaving}>
+                <Button size="sm" className="h-7 text-xs flex-1" onClick={() => { onComplete(outputWeight, remarks); setShowComplete(false) }} disabled={isSaving || tooHeavy || !(outputWeight > 0)}>
                   {isSaving ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : null}
                   Confirm Complete
                 </Button>

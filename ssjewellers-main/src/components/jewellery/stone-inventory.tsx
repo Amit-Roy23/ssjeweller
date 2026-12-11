@@ -249,7 +249,7 @@ function StoneDialog({ open, onOpenChange, editing, suppliers, isSaving, onSave 
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editing ? 'Edit Stone' : 'Add Stone'}</DialogTitle>
           <DialogDescription>{editing ? `Editing ${editing.stoneId}` : 'Add a new stone or diamond lot'}</DialogDescription>
