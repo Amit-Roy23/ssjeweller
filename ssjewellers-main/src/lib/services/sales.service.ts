@@ -56,6 +56,13 @@ export function calculateGoldPayment(gold: GoldPaymentInput) {
   return { fineMg, valuePaise: fineMetalValuePaise(fineMg, gold.ratePaisePerGram) }
 }
 
+/** Fine gm of gold received (weight × touch) — used where gold is credited in grams, not ₹. */
+export function calculateGoldFine(gold: GoldPaymentInput) {
+  if (gold.weightMg <= 0n) throw new Error('Gold weight must be greater than 0')
+  if (gold.touchBps <= 0 || gold.touchBps > 10000) throw new Error('Gold touch must be between 0 and 100%')
+  return calcFineWeightMg(gold.weightMg, gold.touchBps, 0)
+}
+
 /** Gold received from a customer goes into Gold Stock as scrap so it is counted in stock grams. */
 async function addReceivedGoldToStock(
   tx: Prisma.TransactionClient,
@@ -110,8 +117,10 @@ export interface CreateSaleInput {
   items: CreateSaleItemInput[]
   paymentMode?: PaymentMode
   paidAmountPaise?: bigint
-  /** Required when paymentMode is GOLD — the paid amount is then the gold's value. */
+  /** Gold received at billing. WEIGHT bills credit its fine gm; CASH bills value it at the rate. */
   goldPayment?: GoldPaymentInput | null
+  /** CASH: metal in ₹ at the rate. WEIGHT: fine gm goes on the customer's gold account (rough estimate). */
+  billingMode?: 'CASH' | 'WEIGHT'
   oldGoldAdjustmentPaise?: bigint
   paymentRef?: string | null
   branch?: string
@@ -233,8 +242,20 @@ export const SalesService = {
         if (existing) return existing
       }
 
-      // 2. Calculate item totals
-      const calculatedItems = input.items.map(calculateLineItem)
+      // 2. Calculate item totals. WEIGHT bills keep metal in grams, so no ₹ rate is applied to it.
+      const isWeightBill = input.billingMode === 'WEIGHT'
+      const calculatedItems = input.items
+        .map((it) => (isWeightBill ? { ...it, ratePaisePerGram: 0n } : it))
+        .map(calculateLineItem)
+      if (isWeightBill && calculatedItems.some((it) => it.fineWeightMg == null)) {
+        throw new Error('Every item needs a touch % on a gold-account bill')
+      }
+      const totalFineMg = calculatedItems.reduce((acc, it) => acc + (it.fineWeightMg ?? 0n) * BigInt(it.quantity), 0n)
+
+      const customer = await tx.customer.findUnique({ where: { id: input.customerId } })
+      if (!customer) throw new Error('Customer not found')
+      const openingAmountPaise = customer.totalDuePaise
+      const openingFineMg = customer.fineBalanceMg
 
       const subtotalPaise = calculatedItems.reduce((acc, it) => acc + it.subtotalPaise, 0n)
       const totalMakingPaise = calculatedItems.reduce((acc, it) => acc + it.makingAmountPaise, 0n)
@@ -248,20 +269,33 @@ export const SalesService = {
       const grandTotalPaise = grossTotalPaise > oldGoldAdjustmentPaise ? grossTotalPaise - oldGoldAdjustmentPaise : 0n
 
       if (input.paymentMode === PaymentMode.GOLD && !input.goldPayment) {
-        throw new Error('Gold weight, touch and rate are required for a gold payment')
+        throw new Error('Gold weight and touch are required for a gold payment')
       }
-      const goldCalc = input.paymentMode === PaymentMode.GOLD && input.goldPayment ? calculateGoldPayment(input.goldPayment) : null
-      if (goldCalc && goldCalc.valuePaise > grandTotalPaise) {
-        throw new Error('Gold received is worth more than the bill total. Reduce the gold weight.')
+      // Gold received: on a WEIGHT bill its fine gm is credited (no ₹); on a CASH bill it is valued at the rate
+      const gold = input.goldPayment ?? null
+      const goldCalc = gold
+        ? isWeightBill
+          ? { fineMg: calculateGoldFine(gold), valuePaise: 0n }
+          : calculateGoldPayment(gold)
+        : null
+      const cashPaidPaise = input.paymentMode === PaymentMode.GOLD
+        ? 0n
+        : input.paidAmountPaise ?? (goldCalc ? 0n : grandTotalPaise)
+      if (cashPaidPaise < 0n) throw new Error('Received amount cannot be negative')
+      const paidAmountPaise = cashPaidPaise + (goldCalc?.valuePaise ?? 0n)
+      if (paidAmountPaise > grandTotalPaise) {
+        throw new Error(`Received ₹${(Number(paidAmountPaise) / 100).toFixed(2)} is more than the bill amount ₹${(Number(grandTotalPaise) / 100).toFixed(2)}`)
       }
-      const paidAmountPaise = goldCalc ? goldCalc.valuePaise : input.paidAmountPaise ?? grandTotalPaise
-      const dueAmountPaise = grandTotalPaise > paidAmountPaise ? grandTotalPaise - paidAmountPaise : 0n
+      const dueAmountPaise = grandTotalPaise - paidAmountPaise
+
+      // Gold account movement for this bill (can go negative when the customer gives extra gold)
+      const goldFineCreditMg = isWeightBill ? goldCalc?.fineMg ?? 0n : 0n
+      const fineChangeMg = isWeightBill ? totalFineMg - goldFineCreditMg : 0n
+      const fineDueMg = fineChangeMg > 0n ? fineChangeMg : 0n
 
       let status: SaleStatus = SaleStatus.PAID
-      if (dueAmountPaise > 0n && paidAmountPaise > 0n) {
-        status = SaleStatus.PARTIAL
-      } else if (dueAmountPaise > 0n && paidAmountPaise === 0n) {
-        status = SaleStatus.DUE
+      if (dueAmountPaise > 0n || fineDueMg > 0n) {
+        status = paidAmountPaise > 0n || goldFineCreditMg > 0n ? SaleStatus.PARTIAL : SaleStatus.DUE
       }
 
       // 3. Generate atomic gap-free invoice number
@@ -333,6 +367,12 @@ export const SalesService = {
           paymentRef: input.paymentRef || null,
           status,
           oldGoldAdjustmentPaise,
+          billingMode: isWeightBill ? 'WEIGHT' : 'CASH',
+          totalFineMg,
+          fineDueMg,
+          goldReceivedFineMg: goldCalc?.fineMg ?? 0n,
+          openingAmountPaise,
+          openingFineMg,
           branch: input.branch || 'Main Branch',
           billedById: input.billedById,
           idempotencyKey: input.idempotencyKey || null,
@@ -368,8 +408,8 @@ export const SalesService = {
         },
       })
 
-      // 6. Record Payment if paidAmount > 0
-      if (paidAmountPaise > 0n) {
+      // 6. Record what was received: one payment for money, one for gold
+      if (cashPaidPaise > 0n) {
         const paymentId = await generatePaymentId(tx)
         await tx.payment.create({
           data: {
@@ -378,34 +418,50 @@ export const SalesService = {
             invoiceNo: sale.invoiceNo,
             customerId: input.customerId,
             customerName: input.customerName,
-            amountPaise: paidAmountPaise,
-            paymentMode: input.paymentMode ?? PaymentMode.CASH,
+            amountPaise: cashPaidPaise,
+            paymentMode: input.paymentMode && input.paymentMode !== PaymentMode.GOLD ? input.paymentMode : PaymentMode.CASH,
             transactionId: input.paymentRef || null,
             status: PaymentStatus.COMPLETED,
             receivedById: input.billedById,
             remarks: `Payment for invoice ${invoiceNo}`,
-            ...(goldCalc && input.goldPayment ? goldPaymentFields(input.goldPayment, goldCalc.fineMg) : {}),
           },
         })
-        if (goldCalc && input.goldPayment) {
-          await addReceivedGoldToStock(tx, {
+      }
+      if (goldCalc && gold) {
+        const paymentId = await generatePaymentId(tx)
+        await tx.payment.create({
+          data: {
             paymentId,
-            gold: input.goldPayment,
-            fineMg: goldCalc.fineMg,
-            valuePaise: goldCalc.valuePaise,
+            saleId: sale.id,
+            invoiceNo: sale.invoiceNo,
+            customerId: input.customerId,
             customerName: input.customerName,
-            performedById: input.billedById,
-          })
-        }
+            amountPaise: goldCalc.valuePaise,
+            paymentMode: PaymentMode.GOLD,
+            status: PaymentStatus.COMPLETED,
+            receivedById: input.billedById,
+            remarks: isWeightBill ? `Gold received for invoice ${invoiceNo} (credited in fine gm)` : `Gold received for invoice ${invoiceNo}`,
+            ...goldPaymentFields(gold, goldCalc.fineMg),
+          },
+        })
+        await addReceivedGoldToStock(tx, {
+          paymentId,
+          gold,
+          fineMg: goldCalc.fineMg,
+          valuePaise: goldCalc.valuePaise,
+          customerName: input.customerName,
+          performedById: input.billedById,
+        })
       }
 
-      // 7. Update Customer aggregates
+      // 7. Update Customer aggregates (₹ account and gold account)
       await tx.customer.update({
         where: { id: input.customerId },
         data: {
           totalPurchasePaise: { increment: grandTotalPaise },
           totalPaidPaise: { increment: paidAmountPaise },
           totalDuePaise: { increment: dueAmountPaise },
+          fineBalanceMg: { increment: fineChangeMg },
           totalBills: { increment: 1 },
         },
       })
@@ -470,16 +526,40 @@ export const SalesService = {
         }
       }
 
-      // 2. Reverse customer balance
+      // 2. Reverse customer balance (₹ and, for gold-account bills, fine gm)
+      const fineReversalMg = sale.billingMode === 'WEIGHT' ? sale.totalFineMg - sale.goldReceivedFineMg : 0n
       await tx.customer.update({
         where: { id: sale.customerId },
         data: {
           totalPurchasePaise: { decrement: sale.grandTotalPaise },
           totalPaidPaise: { decrement: sale.paidAmountPaise },
           totalDuePaise: { decrement: sale.dueAmountPaise },
+          fineBalanceMg: { decrement: fineReversalMg },
           totalBills: { decrement: 1 },
         },
       })
+
+      // Gold received on this bill goes back to the customer — take it out of Gold Stock
+      const goldPaymentIds = sale.payments.filter((p) => p.paymentMode === PaymentMode.GOLD && p.status === PaymentStatus.COMPLETED).map((p) => p.paymentId)
+      if (goldPaymentIds.length > 0) {
+        const received = await tx.goldStock.findMany({ where: { referenceNumber: { in: goldPaymentIds }, status: GoldStockStatus.AVAILABLE } })
+        for (const g of received) {
+          await tx.goldStock.update({ where: { id: g.id }, data: { status: GoldStockStatus.USED } })
+          await tx.stockMovement.create({
+            data: {
+              itemType: StockItemType.GOLD,
+              itemId: g.id,
+              itemName: `Gold returned (${g.purity})`,
+              fromLocation: g.currentLocation,
+              toLocation: `Customer (${sale.customerName})`,
+              weightMg: g.grossWeightMg,
+              reason: `Sale Cancellation: ${sale.invoiceNo}`,
+              reference: g.referenceNumber,
+              performedById: input.cancelledById,
+            },
+          })
+        }
+      }
 
       // 3. Mark payments as reversed/cancelled
       await tx.payment.updateMany({
@@ -525,19 +605,31 @@ export const SalesService = {
    */
   async recordPayment(input: RecordSalePaymentInput) {
     return db.$transaction(async (tx) => {
-      // Gold payments are valued on the server: fine gm (weight × touch) × rate
       if (input.paymentMode === PaymentMode.GOLD && !input.gold) {
-        throw new Error('Gold weight, touch and rate are required for a gold payment')
+        throw new Error('Gold weight and touch are required for a gold payment')
       }
-      const goldCalc = input.paymentMode === PaymentMode.GOLD && input.gold ? calculateGoldPayment(input.gold) : null
-      const amountPaise = goldCalc ? goldCalc.valuePaise : input.amountPaise
-      if (amountPaise <= 0n) throw new Error('Payment amount must be greater than 0')
-
       const sale = input.saleId ? await tx.sale.findUnique({ where: { id: input.saleId } }) : null
-      if (sale && amountPaise > sale.dueAmountPaise) {
-        throw new Error(
-          `Payment ₹${(Number(amountPaise) / 100).toFixed(2)} is more than the due ₹${(Number(sale.dueAmountPaise) / 100).toFixed(2)}`
-        )
+      if (sale && (sale.status === SaleStatus.CANCELLED || sale.status === SaleStatus.VOID)) throw new Error('Bill is cancelled')
+
+      // Gold on a gold-account bill is credited in fine gm (no ₹); otherwise valued at the rate
+      const fineCredit = input.paymentMode === PaymentMode.GOLD && input.gold && sale?.billingMode === 'WEIGHT'
+      const goldCalc = input.paymentMode === PaymentMode.GOLD && input.gold
+        ? fineCredit ? { fineMg: calculateGoldFine(input.gold), valuePaise: 0n } : calculateGoldPayment(input.gold)
+        : null
+      const amountPaise = goldCalc ? goldCalc.valuePaise : input.amountPaise
+      const fineCreditMg = fineCredit && goldCalc ? goldCalc.fineMg : 0n
+
+      if (fineCredit) {
+        if (fineCreditMg > (sale?.fineDueMg ?? 0n)) {
+          throw new Error(`Gold ${(Number(fineCreditMg) / 1000).toFixed(3)} g fine is more than the fine due ${(Number(sale?.fineDueMg ?? 0n) / 1000).toFixed(3)} g`)
+        }
+      } else {
+        if (amountPaise <= 0n) throw new Error('Payment amount must be greater than 0')
+        if (sale && amountPaise > sale.dueAmountPaise) {
+          throw new Error(
+            `Payment ₹${(Number(amountPaise) / 100).toFixed(2)} is more than the due ₹${(Number(sale.dueAmountPaise) / 100).toFixed(2)}`
+          )
+        }
       }
 
       const paymentId = await generatePaymentId(tx)
@@ -571,21 +663,22 @@ export const SalesService = {
       }
 
       // If tied to a specific sale, update the sale due/paid amounts
-      if (input.saleId) {
-        if (sale) {
-          const newPaid = sale.paidAmountPaise + amountPaise
-          const newDue = sale.grandTotalPaise > newPaid ? sale.grandTotalPaise - newPaid : 0n
-          const newStatus = newDue === 0n ? SaleStatus.PAID : SaleStatus.PARTIAL
+      if (sale) {
+        const newPaid = sale.paidAmountPaise + amountPaise
+        const newDue = sale.grandTotalPaise > newPaid ? sale.grandTotalPaise - newPaid : 0n
+        const newFineDue = sale.fineDueMg - fineCreditMg
+        const newStatus = newDue === 0n && newFineDue <= 0n ? SaleStatus.PAID : SaleStatus.PARTIAL
 
-          await tx.sale.update({
-            where: { id: sale.id },
-            data: {
-              paidAmountPaise: newPaid,
-              dueAmountPaise: newDue,
-              status: newStatus,
-            },
-          })
-        }
+        await tx.sale.update({
+          where: { id: sale.id },
+          data: {
+            paidAmountPaise: newPaid,
+            dueAmountPaise: newDue,
+            fineDueMg: newFineDue > 0n ? newFineDue : 0n,
+            goldReceivedFineMg: { increment: goldCalc?.fineMg ?? 0n },
+            status: newStatus,
+          },
+        })
       }
 
       // Update customer ledger
@@ -594,6 +687,7 @@ export const SalesService = {
         data: {
           totalPaidPaise: { increment: amountPaise },
           totalDuePaise: { decrement: amountPaise },
+          fineBalanceMg: { decrement: fineCreditMg },
         },
       })
 
@@ -605,7 +699,7 @@ export const SalesService = {
           action: 'RECORD_PAYMENT',
           entity: 'Payment',
           entityId: payment.id,
-          details: `Received ₹${(Number(amountPaise) / 100).toFixed(2)} from ${input.customerName} (${input.paymentMode}${goldCalc && input.gold ? `: ${(Number(input.gold.weightMg) / 1000).toFixed(3)} g × ${(input.gold.touchBps / 100).toFixed(2)}% = ${(Number(goldCalc.fineMg) / 1000).toFixed(3)} g fine` : ''})`,
+          details: `Received ${fineCredit ? `${(Number(fineCreditMg) / 1000).toFixed(3)} g fine` : `₹${(Number(amountPaise) / 100).toFixed(2)}`} from ${input.customerName} (${input.paymentMode}${goldCalc && input.gold ? `: ${(Number(input.gold.weightMg) / 1000).toFixed(3)} g × ${(input.gold.touchBps / 100).toFixed(2)}% = ${(Number(goldCalc.fineMg) / 1000).toFixed(3)} g fine` : ''})`,
           ipAddress: input.ipAddress || null,
         },
       })

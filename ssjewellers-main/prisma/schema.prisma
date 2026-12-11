@@ -264,6 +264,7 @@ model Customer {
   totalPurchasePaise BigInt    @default(0)
   totalPaidPaise     BigInt    @default(0)
   totalDuePaise      BigInt    @default(0)
+  fineBalanceMg      BigInt    @default(0) // Gold account: fine gm the customer owes (negative = customer's gold credit)
   totalBills         Int       @default(0)
   createdAt          DateTime  @default(now())
   updatedAt          DateTime  @updatedAt
@@ -478,6 +479,12 @@ model Sale {
   cancelledById       String?
   cancelledBy         User?        @relation("CancelledBySales", fields: [cancelledById], references: [id], onDelete: SetNull)
   oldGoldAdjustmentPaise BigInt    @default(0)
+  billingMode         String       @default("CASH") // CASH = metal billed in ₹ at rate · WEIGHT = fine gm on the gold account
+  totalFineMg         BigInt       @default(0)
+  fineDueMg           BigInt       @default(0)      // fine gm still owed on this bill (WEIGHT bills)
+  goldReceivedFineMg  BigInt       @default(0)      // fine gm received against this bill
+  openingAmountPaise  BigInt       @default(0)      // customer's ₹ balance before this bill (O/B)
+  openingFineMg       BigInt       @default(0)      // customer's fine gm balance before this bill (O/B)
   branch              String       @default("Main Branch")
   billedById          String
   billedBy            User         @relation("BilledBySales", fields: [billedById], references: [id], onDelete: Restrict)

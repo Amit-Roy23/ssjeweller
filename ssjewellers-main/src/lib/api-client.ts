@@ -145,6 +145,8 @@ export const apiClient = {
       apiClient.delete<{ success: boolean; message: string }>(`/api/workshop/orders/${id}`),
     updateStep: (orderId: string, data: unknown) =>
       apiClient.patch<{ success: boolean; workOrder: any }>(`/api/workshop/orders/${orderId}/steps`, data),
+    rework: (orderId: string, data: { toStepIndex: number; reason: string }) =>
+      apiClient.post<{ success: boolean; workOrder: any }>(`/api/workshop/orders/${orderId}/rework`, data),
     recordQC: (data: unknown) =>
       apiClient.post<{ success: boolean; qualityCheck: any }>('/api/workshop/qc', data),
     getWastage: () => apiClient.get<{ wastages: any[] }>('/api/workshop/wastage'),

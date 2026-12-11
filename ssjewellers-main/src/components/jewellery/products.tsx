@@ -18,6 +18,7 @@ import {
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { formatCurrency, formatCompact } from '@/lib/store'
+import { formatGrams } from '@/lib/fine-gold'
 import { METAL_OPTIONS, type Product, type MetalType } from '@/lib/types'
 import {
   useProducts,
@@ -93,6 +94,7 @@ export function ProductsView() {
     totalValue: products.reduce((s, p) => s + p.costPrice * p.stock, 0),
     totalSelling: products.reduce((s, p) => s + p.sellingPrice * p.stock, 0),
     totalUnits: products.reduce((s, p) => s + p.stock, 0),
+    totalGrams: products.reduce((s, p) => s + (p.netWeight || p.grossWeight || 0) * p.stock, 0),
     lowStock: products.filter((p) => p.stock <= 2).length,
   }
 
@@ -161,9 +163,9 @@ export function ProductsView() {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Stock Weight</p><p className="text-base md:text-lg font-bold mt-0.5 tabular-nums text-amber-600 dark:text-amber-400">{formatGrams(stats.totalGrams)}</p><p className="text-[11px] text-muted-foreground">{stats.totalUnits} pcs</p></CardContent></Card>
         <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Stock Value (Cost)</p><p className="text-base md:text-lg font-bold mt-0.5">{formatCompact(stats.totalValue, currency)}</p></CardContent></Card>
         <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Selling Value</p><p className="text-base md:text-lg font-bold mt-0.5">{formatCompact(stats.totalSelling, currency)}</p></CardContent></Card>
-        <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Total Units</p><p className="text-base md:text-lg font-bold mt-0.5">{stats.totalUnits}</p></CardContent></Card>
         <Card><CardContent className="p-3"><p className="text-[11px] text-muted-foreground">Low Stock</p><p className="text-base md:text-lg font-bold mt-0.5 text-amber-600 dark:text-amber-400">{stats.lowStock}</p></CardContent></Card>
       </div>
 
@@ -204,7 +206,10 @@ export function ProductsView() {
                           <p className="font-medium text-sm truncate">{p.name}</p>
                           <p className="text-[11px] text-muted-foreground">{p.productCode}</p>
                         </div>
-                        <Badge variant={p.stock <= 2 ? 'destructive' : 'secondary'} className="text-[10px] shrink-0">{p.stock} left</Badge>
+                        <div className="text-right shrink-0">
+                          <p className="text-sm font-semibold tabular-nums text-amber-600 dark:text-amber-400">{formatGrams((p.netWeight || p.grossWeight || 0) * p.stock)}</p>
+                          <Badge variant={p.stock <= 2 ? 'destructive' : 'secondary'} className="text-[10px]">{p.stock} pcs</Badge>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 mt-1.5 flex-wrap">
                         <Badge variant="outline" className={`text-[10px] ${metalOpt?.color ?? ''}`}>{p.metal}</Badge>
@@ -218,7 +223,7 @@ export function ProductsView() {
                         </div>
                         <div className="text-right">
                           <p className="text-[10px] text-muted-foreground">Net Wt</p>
-                          <p className="text-sm font-medium tabular-nums">{p.netWeight.toFixed(2)}g</p>
+                          <p className="text-sm font-medium tabular-nums">{p.netWeight.toFixed(3)} g / pc</p>
                         </div>
                         <div className="flex gap-0.5">
                           <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => { setEditingId(p.id); setDialogOpen(true) }}><Edit3 className="h-3.5 w-3.5" /></Button>
@@ -312,7 +317,7 @@ function ProductDialog({ open, onOpenChange, editing, categories, purities, defa
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editing ? 'Edit Product' : 'Add Product'}</DialogTitle>
           <DialogDescription>{editing ? `Editing ${editing.name}` : 'Add new finished jewellery product'}</DialogDescription>

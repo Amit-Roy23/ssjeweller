@@ -303,6 +303,11 @@ export interface Customer {
   totalPurchase: number
   totalPaid: number
   totalDue: number
+  /** Gold account: fine gm owed by the customer (negative = their gold credit) */
+  fineBalance?: number
+  /** Opening balances, only used when creating a customer */
+  openingFine?: number
+  openingDue?: number
   totalBills: number
   createdAt: string
 }
@@ -362,6 +367,13 @@ export interface Sale {
   oldGoldAdjustment: number
   /** Fine gold (g) received from the customer as payment */
   goldReceived?: number
+  /** WEIGHT = gold account (metal settled in fine gm), CASH = metal valued at the rate */
+  billingMode?: 'CASH' | 'WEIGHT'
+  totalFine?: number
+  fineDue?: number
+  goldReceivedFine?: number
+  openingAmount?: number
+  openingFine?: number
   branch: string
   billedBy: string
   createdAt: string

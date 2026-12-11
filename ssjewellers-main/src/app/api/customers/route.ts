@@ -16,6 +16,9 @@ const createCustomerSchema = z.object({
   pan: z.string().optional().nullable().transform((v) => (v && v.trim() ? v.trim() : null)),
   dateOfBirth: z.string().optional().nullable().transform((v) => (v && v.trim() ? new Date(v) : null)),
   anniversary: z.string().optional().nullable().transform((v) => (v && v.trim() ? new Date(v) : null)),
+  // Opening balances carried over from old books (O/B). Positive = customer owes; negative = customer's credit.
+  openingFineMg: z.union([z.number(), z.string()]).optional().nullable().transform((v) => (v != null && v !== '' ? BigInt(Math.round(Number(v))) : 0n)),
+  openingDuePaise: z.union([z.number(), z.string()]).optional().nullable().transform((v) => (v != null && v !== '' ? BigInt(Math.round(Number(v))) : 0n)),
 })
 
 // GET /api/customers - List customers
@@ -92,10 +95,13 @@ export async function POST(request: NextRequest) {
     const customer = await db.$transaction(async (tx) => {
       const customerId = await generateCustomerId(tx)
 
+      const { openingFineMg, openingDuePaise, ...fields } = parsed.data
       const newCustomer = await tx.customer.create({
         data: {
-          ...parsed.data,
+          ...fields,
           customerId,
+          fineBalanceMg: openingFineMg,
+          totalDuePaise: openingDuePaise,
         },
       })
 

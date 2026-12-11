@@ -418,6 +418,17 @@ export function useUpdateWorkStep() {
   })
 }
 
+export function useReworkWorkOrder() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ orderId, toStepIndex, reason }: { orderId: string; toStepIndex: number; reason: string }) =>
+      apiClient.workshop.rework(orderId, { toStepIndex, reason }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['workshop'] })
+    },
+  })
+}
+
 export function useRecordQC() {
   const queryClient = useQueryClient()
   return useMutation({

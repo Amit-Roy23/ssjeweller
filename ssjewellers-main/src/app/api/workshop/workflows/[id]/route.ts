@@ -18,16 +18,38 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     const existing = await db.workflow.findUnique({ where: { id } })
     if (!existing) return errorResponse('Workflow not found', 404)
 
-    const updated = await db.workflow.update({
-      where: { id },
-      data: {
-        name: body.name,
-        description: body.description,
-        active: body.active,
-      },
-      include: {
-        steps: { orderBy: { order: 'asc' } },
-      },
+    const steps = Array.isArray(body.steps)
+      ? (body.steps as { name?: string; defaultUserId?: string | null; estimatedHours?: number | null }[])
+      : null
+    if (steps && (steps.length === 0 || steps.some((s) => !s.name || !String(s.name).trim()))) {
+      return errorResponse('Every step needs a name', 400)
+    }
+
+    // Replacing the template's steps only affects new work orders — existing orders keep their own copy
+    const updated = await db.$transaction(async (tx) => {
+      if (steps) {
+        await tx.workflowStep.deleteMany({ where: { workflowId: id } })
+        await tx.workflowStep.createMany({
+          data: steps.map((s, idx) => ({
+            workflowId: id,
+            name: String(s.name).trim(),
+            defaultUserId: s.defaultUserId || null,
+            estimatedHours: s.estimatedHours ?? null,
+            order: idx,
+          })),
+        })
+      }
+      return tx.workflow.update({
+        where: { id },
+        data: {
+          name: body.name ?? undefined,
+          description: body.description ?? undefined,
+          active: body.active ?? undefined,
+        },
+        include: {
+          steps: { orderBy: { order: 'asc' } },
+        },
+      })
     })
 
     await db.auditLog.create({

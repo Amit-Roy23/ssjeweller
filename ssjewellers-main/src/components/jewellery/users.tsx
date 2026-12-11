@@ -253,7 +253,7 @@ function UserDialog({ open, onOpenChange, editing, isSaving, onSave }: {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{editing ? 'Edit User' : 'Add User'}</DialogTitle>
           <DialogDescription>{editing ? `Editing ${editing.name}` : 'Create a new user account'}</DialogDescription>

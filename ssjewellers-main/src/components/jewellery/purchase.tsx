@@ -226,7 +226,7 @@ export function PurchaseView() {
 
       {/* View purchase */}
       <Dialog open={!!viewPurchaseId} onOpenChange={(o) => !o && setViewPurchaseId(null)}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
           {viewP && (
             <>
               <DialogHeader>
@@ -454,7 +454,7 @@ function SupplierDialog({ open, onOpenChange, editing, isSaving, onSave }: {
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader><DialogTitle>{editing ? 'Edit Supplier' : 'Add Supplier'}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-3 py-2">
           <div className="space-y-1.5 col-span-2"><Label>Name *</Label><Input value={form.name ?? ''} onChange={(e) => update({ name: e.target.value })} /></div>
@@ -513,7 +513,7 @@ function NewPurchaseDialog({ open, onOpenChange, suppliers, isSaving, onSave }: 
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-3xl max-h-[92vh] overflow-y-auto">
         <DialogHeader><DialogTitle>New Purchase</DialogTitle><DialogDescription>Recorded in grams: Gross Wt × Touch % = Fine Wt</DialogDescription></DialogHeader>
         <div className="space-y-3 py-2">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

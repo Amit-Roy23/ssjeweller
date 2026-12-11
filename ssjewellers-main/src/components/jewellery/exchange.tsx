@@ -270,7 +270,7 @@ function ExchangeDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !isSaving && onOpenChange(o)}>
-      <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>New Exchange Voucher</DialogTitle>
           <DialogDescription>Record old gold buy-back or exchange</DialogDescription>
