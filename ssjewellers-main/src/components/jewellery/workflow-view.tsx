@@ -53,7 +53,7 @@ const PAGE_SIZE = 8
 
 export function WorkflowView() {
   const { data: ordersData, isLoading: loadingOrders } = useWorkOrders()
-  const { data: workflowsData } = useWorkflows()
+  const { data: workflowsData, isLoading: loadingWorkflows, error: workflowsError } = useWorkflows()
   const { data: usersData } = useUsers()
   const { data: authData } = useAuthMe()
   const { data: settingsData } = useSettings()
@@ -368,6 +368,21 @@ export function WorkflowView() {
         open={newOpen}
         onOpenChange={setNewOpen}
         workflows={workflows}
+        workflowsLoading={loadingWorkflows}
+        workflowsError={workflowsError ? (workflowsError as Error).message : null}
+        creatingWorkflow={createWorkflowMutation.isPending}
+        onCreateStandardWorkflow={async () => {
+          try {
+            await createWorkflowMutation.mutateAsync({
+              name: 'Standard Production',
+              description: 'Gold Issue → … → Design & Cutting → Handover → Soldering → … → Quality Check',
+              steps: DEFAULT_STEPS.map((name, order) => ({ name, order })),
+            })
+            toast.success('Standard workflow created')
+          } catch (err: any) {
+            toast.error(err.message || 'Failed to create workflow')
+          }
+        }}
         users={rawUsers}
         isSaving={createOrderMutation.isPending}
         onSave={handleCreateOrder}
@@ -605,10 +620,14 @@ function NewWorkflowDialog({ open, onOpenChange, users, onSave, editing }: {
   )
 }
 
-function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, onSave }: {
+function NewWorkOrderDialog({ open, onOpenChange, workflows, workflowsLoading, workflowsError, creatingWorkflow, onCreateStandardWorkflow, users, isSaving, onSave }: {
   open: boolean
   onOpenChange: (o: boolean) => void
   workflows: Workflow[]
+  workflowsLoading: boolean
+  workflowsError: string | null
+  creatingWorkflow: boolean
+  onCreateStandardWorkflow: () => Promise<void>
   users: any[]
   isSaving: boolean
   onSave: (data: any) => void
@@ -680,12 +699,26 @@ function NewWorkOrderDialog({ open, onOpenChange, workflows, users, isSaving, on
           </div>
           <div className="space-y-1.5 sm:col-span-2">
             <Label>Workflow *</Label>
-            <Select value={workflowId} onValueChange={setWorkflowId}>
-              <SelectTrigger><SelectValue placeholder="Select workflow" /></SelectTrigger>
-              <SelectContent>
-                {workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name} ({w.steps.length} steps)</SelectItem>)}
-              </SelectContent>
-            </Select>
+            {workflowsLoading ? (
+              <p className="text-xs text-muted-foreground flex items-center gap-1.5 py-2"><Loader2 className="h-3.5 w-3.5 animate-spin" />Loading workflows…</p>
+            ) : workflowsError ? (
+              <p className="text-xs text-rose-500 bg-rose-500/10 rounded-md p-2">Couldn&apos;t load workflows: {workflowsError}</p>
+            ) : workflows.length === 0 ? (
+              <div className="text-xs bg-muted/40 rounded-md p-2.5 space-y-2">
+                <p className="text-muted-foreground">No workflow templates yet. Create the standard one (Gold Issue → Melting → Shaping → Design &amp; Cutting → Handover → Soldering → Polishing → Stone Setting → Finishing → Quality Check), or make your own in the Templates tab.</p>
+                <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={onCreateStandardWorkflow} disabled={creatingWorkflow}>
+                  {creatingWorkflow ? <Loader2 className="h-3 w-3 animate-spin mr-1" /> : <Plus className="h-3 w-3 mr-1" />}
+                  Create standard workflow
+                </Button>
+              </div>
+            ) : (
+              <Select value={workflowId} onValueChange={setWorkflowId}>
+                <SelectTrigger><SelectValue placeholder="Select workflow" /></SelectTrigger>
+                <SelectContent>
+                  {workflows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name} ({w.steps.length} steps)</SelectItem>)}
+                </SelectContent>
+              </Select>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label>Gross Weight (g) *</Label>
